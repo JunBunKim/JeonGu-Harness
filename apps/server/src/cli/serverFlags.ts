@@ -76,7 +76,7 @@ const lanFlag = Flag.Boolean("lan").pipe(
 
 const untrustedFlag = Flag.String("untrusted").pipe(
   Flag.withDescription(
-    "Open only this repository, after auditing it, on a loopback-only server that holds no Git credentials. Needs a --base-dir of its own.",
+    "Open only this repository, after auditing it, on a loopback-only server that holds no Git credentials. Needs a new --base-dir every time.",
   ),
   Flag.withMetavar("path"),
   Flag.optional,

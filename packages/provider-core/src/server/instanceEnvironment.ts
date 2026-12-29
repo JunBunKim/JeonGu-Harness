@@ -10,11 +10,13 @@ import { expandHomeVariable } from "./pathExpansion.ts";
  * Appends the vendor CLI install folders after PATH's own entries, so a CLI T3 Code just installed
  * resolves by name without a restart and never shadows the user's copy. A PATH-less env stays so.
  * Only for envs that run those CLIs. `installEnv` locates the folders when `env` is an overlay.
+ * An untrusted server's PATH was scrubbed folder by folder, so nothing joins it.
  */
 export const withVendorCliInstallPath = Effect.fnUntraced(function* (
   env: NodeJS.ProcessEnv,
   installEnv: NodeJS.ProcessEnv = env,
 ) {
+  if (HostProcess.isEnvironmentSealed(yield* HostProcess.Environment)) return env;
   const platform = yield* HostProcess.Platform;
   const windows = platform === "win32";
   const key = windows
@@ -39,11 +41,7 @@ export const withVendorCliInstallPath = Effect.fnUntraced(function* (
   return { ...env, [key]: [current, ...missing].join(delimiter) };
 });
 
-export const STRIPPED_INHERITED_PROVIDER_ENV_KEYS = [
-  "SSH_AUTH_SOCK",
-  "GITHUB_TOKEN",
-  "GH_TOKEN",
-] as const;
+export const STRIPPED_INHERITED_PROVIDER_ENV_KEYS = HostProcess.GIT_CREDENTIAL_ENV_NAMES;
 const STRIPPED_INHERITED_PROVIDER_ENV_KEY_SET = new Set<string>(
   STRIPPED_INHERITED_PROVIDER_ENV_KEYS,
 );
@@ -68,14 +66,16 @@ function stripInheritedProviderSecretEnv(
 }
 
 export const mergeProviderInstanceEnvironment = Effect.fn(function* (
-  environment: ProviderInstanceEnvironment | undefined,
+  configured: ProviderInstanceEnvironment | undefined,
   baseEnv: NodeJS.ProcessEnv = process.env,
 ) {
   const windows = (yield* HostProcess.Platform) === "win32";
   // Commands the agent runs inherit this env; AppImage libraries would shadow the system's,
   // and ambient SSH agent sockets / GitHub tokens must not leak into provider children.
   const hostEnv = stripInheritedProviderSecretEnv(stripAppImageRuntimeEnv(baseEnv), windows);
-  if (!environment || environment.length === 0) {
+  const mayOverride = yield* HostProcess.mayOverrideEnvironment;
+  const environment = configured?.filter(({ name }) => mayOverride(name)) ?? [];
+  if (environment.length === 0) {
     return hostEnv;
   }
 

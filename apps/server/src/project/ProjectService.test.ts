@@ -1,3 +1,6 @@
+// oxlint-disable effecttsgo/node-builtin-import -- FileSystem cannot create a junction.
+import * as NodeFSP from "node:fs/promises";
+
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -236,7 +239,10 @@ it.effect("an untrusted server registers only the repository it audited", () =>
     yield* fs.makeDirectory(repo!);
     yield* fs.makeDirectory(other!);
     const service = yield* ProjectService.make.pipe(
-      Effect.provide(WorkspacePaths.layer),
+      Effect.provideService(WorkspacePaths.WorkspacePaths, {
+        ...(yield* WorkspacePaths.WorkspacePaths),
+        normalizeWorkspaceRoot: () => Effect.die("opened a folder before validating its path"),
+      }),
       Effect.provideService(ServerConfig.ServerConfig, {
         ...(yield* ServerConfig.ServerConfig),
         untrustedRepoPath: UntrustedRepoPath.make(repo!),
@@ -253,12 +259,27 @@ it.effect("an untrusted server registers only the repository it audited", () =>
         createWorkspaceRootIfMissing: true,
       });
     const tracked = [{ path: other!, name: "other" }];
-    yield* Effect.flip(create(other!, []));
-    yield* Effect.flip(create(missing!, []));
+    const alias = path.join(root, "alias");
+    yield* Effect.promise(() => NodeFSP.symlink(repo!, alias, "junction"));
+    for (const refused of [
+      other!,
+      missing!,
+      alias,
+      `${repo} `,
+      "\\\\server\\share\\repo",
+      "//server/repo",
+    ]) {
+      assert.equal((yield* Effect.flip(create(refused, [])))._tag, "ProjectInvalidError", refused);
+      assert.equal(
+        (yield* Effect.flip(service.getByWorkspaceRoot(refused)))._tag,
+        "ProjectOperationError",
+        refused,
+      );
+    }
     yield* Effect.flip(create(repo!, tracked));
     assert.equal((yield* service.snapshot).projects.length, 0);
     assert.isFalse(yield* fs.exists(missing!));
-    assert.equal((yield* create(repo!, [])).workspaceRoot, repo);
+    assert.equal((yield* create(path.join(repo!, "..", "repo"), [])).workspaceRoot, repo);
 
     const update = (change: Partial<ProjectService.ProjectUpdateInput>) =>
       service.update({
@@ -276,6 +297,69 @@ it.effect("an untrusted server registers only the repository it audited", () =>
     assert.equal((yield* update({ title: "Renamed", workspaceRoot: repo! })).title, "Renamed");
   }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );
+
+it.effect("an untrusted server never opens the folder of a stored project it did not audit", () => {
+  const opened: Array<string> = [];
+  const repo = "/work/audited";
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const enrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
+    const noting =
+      <A>(open: (folder: string) => Effect.Effect<A>) =>
+      (folder: string) => {
+        opened.push(folder);
+        return open(folder);
+      };
+    const service = yield* ProjectService.make.pipe(
+      Effect.provideService(ProjectEnrichmentService.ProjectEnrichmentService, {
+        ...enrichment,
+        getAvailable: noting(enrichment.getAvailable),
+        readRepositoryIdentity: noting(enrichment.readRepositoryIdentity),
+      }),
+      Effect.provideService(ServerConfig.ServerConfig, {
+        ...(yield* ServerConfig.ServerConfig),
+        untrustedRepoPath: UntrustedRepoPath.make(repo),
+      }),
+    );
+    const store = (id: string, workspaceRoot: string, trackedFolders = "[]") =>
+      sql`INSERT INTO projection_projects ${sql.insert({
+        project_id: id,
+        title: id,
+        workspace_root: workspaceRoot,
+        scripts_json: "[]",
+        tracked_folders_json: trackedFolders,
+        created_at: "2026-10-01T00:00:00.000Z",
+        updated_at: "2026-10-01T00:00:00.000Z",
+        deleted_at: null,
+        auto_pull: 0,
+      })}`;
+    const id = ProjectId.make("stored");
+    const reads = {
+      getById: Effect.asVoid(service.getById(id)),
+      snapshot: Effect.asVoid(service.snapshot),
+      listPage: Effect.asVoid(service.listPage({ cursor: 0, limit: 5 })),
+      getShell: Effect.asVoid(service.getShell(id)),
+      listShells: Effect.asVoid(service.listShells()),
+    };
+    yield* store("stored", repo);
+    for (const read of Object.values(reads)) yield* read;
+    assert.deepEqual(new Set(opened), new Set([repo]));
+
+    opened.length = 0;
+    for (const [root, tracked] of [
+      ["/work/planted", "[]"],
+      [`${repo} `, "[]"],
+      [repo, '[{"path":"/work/planted","name":"planted"}]'],
+    ] as const) {
+      yield* sql`DELETE FROM projection_projects`;
+      yield* store("stored", root, tracked);
+      for (const [name, read] of Object.entries(reads)) {
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(read)), `${name} read ${root}`);
+      }
+    }
+    assert.deepEqual(opened, []);
+  }).pipe(Effect.provide(layerProjectServiceDependencies));
+});
 
 it.effect("a retry finishes saving project actions after a settings write failure", () =>
   Effect.gen(function* () {

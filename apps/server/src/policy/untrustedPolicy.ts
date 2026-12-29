@@ -1,26 +1,27 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as Arr from "effect/Array";
 
-import { isUntrustedCredentialName } from "../security/untrustedMode.ts";
 import type { ManagedProviders } from "./managedProviders.ts";
 
 /**
  * What `--untrusted` takes away, laid over the administrator's policy, if any. Going through the
  * policy reaches every place that already enforces one, whatever the settings file holds.
+ * Undefined when that policy accepts only remote clients: an untrusted server never does.
  */
 export const withUntrustedRestrictions = (
   installed: ManagedPolicyDocument | undefined,
-): ManagedPolicyDocument => {
+): ManagedPolicyDocument | undefined => {
   const allowed = installed?.limits?.clients ?? (["desktop", "local-browser"] as const);
-  const local = allowed.filter((client) => client !== "remote");
+  const clients = allowed.filter((client) => client !== "remote");
+  if (!Arr.isReadonlyArrayNonEmpty(clients)) return undefined;
   return {
     ...(installed ?? { schemaVersion: 1, organization: "Untrusted mode" }),
     settings: { ...installed?.settings, worktreeSubmodules: { value: "none", locked: true } },
     limits: {
       ...installed?.limits,
-      // A policy for remote clients only admits none on loopback, so that server refuses to bind.
-      clients: Arr.isReadonlyArrayNonEmpty(local) ? local : allowed,
+      clients,
       connect: false,
       linkedEnvironments: false,
       telemetry: false,
@@ -29,20 +30,23 @@ export const withUntrustedRestrictions = (
   };
 };
 
-/** Hides credentials saved on provider instances and refuses saving new ones. */
-export const withoutInstanceCredentials = (providers: ManagedProviders): ManagedProviders => ({
+/** Hides variables the session decides from provider instances and refuses saving new ones. */
+export const withoutProtectedVariables = (providers: ManagedProviders): ManagedProviders => ({
   ...providers,
   applyLimits: (settings) => {
     const limited = providers.applyLimits(settings);
     const instances = Object.entries(limited.providerInstances);
-    const holdsCredential = instances.some(([, { environment }]) =>
-      environment?.some(({ name }) => isUntrustedCredentialName(name)),
+    const holdsProtected = instances.some(([, { environment }]) =>
+      environment?.some(({ name }) => HostProcess.isUntrustedProtectedEnvName(name)),
     );
-    if (!holdsCredential) return limited;
+    if (!holdsProtected) return limited;
     const providerInstances = Object.fromEntries(
       instances.map(([id, { environment = [], ...instance }]) => [
         id,
-        { ...instance, environment: environment.filter((v) => !isUntrustedCredentialName(v.name)) },
+        {
+          ...instance,
+          environment: environment.filter((v) => !HostProcess.isUntrustedProtectedEnvName(v.name)),
+        },
       ]),
     ) as ServerSettings["providerInstances"];
     return { ...limited, providerInstances };
@@ -52,7 +56,7 @@ export const withoutInstanceCredentials = (providers: ManagedProviders): Managed
       const stored = Object.entries(current.providerInstances).find(([key]) => key === id)?.[1];
       const added = instance.environment?.find(
         (variable) =>
-          isUntrustedCredentialName(variable.name) &&
+          HostProcess.isUntrustedProtectedEnvName(variable.name) &&
           !stored?.environment?.some((it) => JSON.stringify(it) === JSON.stringify(variable)),
       );
       if (added !== undefined) {

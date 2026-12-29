@@ -31,7 +31,7 @@ import * as ServerConfig from "../config.ts";
 import * as ManagedLimits from "./managedLimits.ts";
 import * as ManagedProviders from "./managedProviders.ts";
 import * as ManagedSettings from "./managedSettings.ts";
-import { withoutInstanceCredentials, withUntrustedRestrictions } from "./untrustedPolicy.ts";
+import { withoutProtectedVariables, withUntrustedRestrictions } from "./untrustedPolicy.ts";
 
 export class ManagedPolicy extends Context.Service<
   ManagedPolicy,
@@ -227,14 +227,18 @@ export const load = Effect.fn("ManagedPolicy.load")(function* (path: string) {
 const restrictToUntrusted = Effect.fn("ManagedPolicy.restrictToUntrusted")(function* (
   installed: ManagedPolicy["Service"],
 ) {
-  const restricted = yield* fromDocument(
-    installed.path,
-    withUntrustedRestrictions(installed.document),
-  );
+  const document = withUntrustedRestrictions(installed.document);
+  if (document === undefined) {
+    return yield* new ManagedPolicyFileError({
+      path: installed.path,
+      reason: "it accepts only remote clients, which an --untrusted server never does",
+    });
+  }
+  const restricted = yield* fromDocument(installed.path, document);
   return ManagedPolicy.of({
     ...restricted,
     installed: installed.document,
-    providers: withoutInstanceCredentials(restricted.providers),
+    providers: withoutProtectedVariables(restricted.providers),
   });
 });
 

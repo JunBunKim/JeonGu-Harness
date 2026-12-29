@@ -290,6 +290,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     const instanceId = ProviderInstanceId.make("codex");
     const driver = ProviderDriverKind.make("codex");
     const saved = { name: "gh_token", value: "saved", sensitive: false };
+    const protectedNames = ["SSH_AUTH_SOCK", "Path", "git_config_count", "T3CODE_LAN"];
     const kept = { name: "KEPT", value: "yes", sensitive: false };
     const policy = {
       schemaVersion: 1,
@@ -307,7 +308,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         JSON.stringify({
           worktreeSubmodules: "recursive",
           projectSettingsOverrides: { [projectId]: { worktreeSubmodules: "recursive" } },
-          providerInstances: { [instanceId]: { driver, environment: [saved, kept] } },
+          providerInstances: {
+            [instanceId]: { driver, environment: [saved, { ...saved, name: "PATH" }, kept] },
+          },
         }),
       );
       const layerUntrustedPolicy = ManagedPolicy.layer.pipe(
@@ -330,11 +333,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           {
             projectSettingsOverrides: { [projectId]: { worktreeSubmodules: "top-level" as const } },
           },
-          {
+          ...protectedNames.map((name) => ({
             providerInstances: {
-              [instanceId]: { driver, environment: [kept, { ...saved, name: "SSH_AUTH_SOCK" }] },
+              [instanceId]: { driver, environment: [kept, { ...saved, name }] },
             },
-          },
+          })),
         ]) {
           const error = yield* Effect.flip(service.updateSettings(patch));
           assert.equal(error.operation, "write-managed-setting");
@@ -370,6 +373,37 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       ),
     );
   });
+
+  it.effect("refuses untrusted mode under a policy that accepts only remote clients", () =>
+    Effect.gen(function* () {
+      const { stateDir } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const policyPath = `${stateDir}/policy.json`;
+      yield* fs.writeFileString(
+        policyPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          organization: "Example Corp",
+          limits: { clients: ["remote"] },
+        }),
+      );
+      const env = { T3CODE_DEV_MANAGED_POLICY_PATH: policyPath };
+      const error = yield* ManagedPolicy.ManagedPolicy.pipe(
+        Effect.provide(ManagedPolicy.layer),
+        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),
+        Effect.flip,
+      );
+      assert.include(error.message, "accepts only remote clients");
+    }).pipe(
+      Effect.provide(
+        ServerConfig.layerTest(
+          process.cwd(),
+          { prefix: "t3-remote-only-" },
+          { untrustedRepoPath: UntrustedRepoPath.make("/repo") },
+        ),
+      ),
+    ),
+  );
 
   it.effect("keeps a chosen Minimal apart from no choice through saves and a restart", () =>
     Effect.gen(function* () {

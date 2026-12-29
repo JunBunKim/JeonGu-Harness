@@ -1,22 +1,15 @@
-import { STRIPPED_INHERITED_PROVIDER_ENV_KEYS } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { applyShellEnvironment } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 
 import type * as ServerConfig from "../config.ts";
-import { sealEnvironment } from "../os-jank.ts";
 import { auditUntrustedRepo } from "./untrustedGitConfig.ts";
-import { validateUntrustedRepoPath } from "./untrustedPath.ts";
 
-const CREDENTIAL_NAMES: ReadonlySet<string> = new Set(STRIPPED_INHERITED_PROVIDER_ENV_KEYS);
-
-/** Whether an untrusted session must never hold this variable, however it is spelled. */
-export const isUntrustedCredentialName = (name: string) => CREDENTIAL_NAMES.has(name.toUpperCase());
+const CREDENTIAL_NAMES: ReadonlySet<string> = new Set(HostProcess.GIT_CREDENTIAL_ENV_NAMES);
 
 export class UntrustedModeError extends Schema.TaggedError<UntrustedModeError>()(
   "UntrustedModeError",
@@ -31,19 +24,14 @@ export class UntrustedModeError extends Schema.TaggedError<UntrustedModeError>()
 
 /** Runs before anything else in the launch, so a credential is never merely hidden later. */
 export const assertNoAmbientCredentials = Effect.gen(function* () {
-  const found = Object.keys(yield* HostProcess.Environment).filter(isUntrustedCredentialName);
+  const found = Object.keys(yield* HostProcess.Environment).filter((name) =>
+    CREDENTIAL_NAMES.has(name.toUpperCase()),
+  );
   if (found.length === 0) return;
   return yield* new UntrustedModeError({
     detail: `unset ${found.join(", ")} first; everything this server starts would inherit it.`,
   });
 });
-
-const FORCED_ENVIRONMENT = {
-  T3CODE_LAN: "false",
-  T3CODE_TAILSCALE_SERVE: "false",
-  T3CODE_TELEMETRY_ENABLED: "false",
-  T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "false",
-};
 
 /**
  * Audits the repository, then hardens this process's own environment, which every Git command,
@@ -59,15 +47,11 @@ export const enterUntrustedMode = Effect.fn("untrustedMode.enter")(function* (
   const isolationDir = path.join(config.stateDir, "untrusted");
   const claimPath = path.join(isolationDir, "repository");
 
-  // Saved projects would open unaudited, and turning Connect off would unlink an everyday home.
-  const requested = yield* validateUntrustedRepoPath(rawRepoPath);
-  const claimed = yield* fs.readFileString(claimPath).pipe(Effect.option);
-  const reusable = Option.isSome(claimed)
-    ? claimed.value === requested
-    : !(yield* fs.exists(config.dbPath));
-  if (!reusable) {
+  // Saved projects would open unaudited, `t3 project` can add some while the server is stopped, and
+  // turning Connect off would unlink an everyday home. So no session reuses a data folder.
+  if ((yield* fs.exists(config.dbPath)) || (yield* fs.exists(claimPath))) {
     return yield* new UntrustedModeError({
-      detail: `${config.baseDir} already holds other JeonGu data. Use --base-dir with a folder kept for this repository.`,
+      detail: `${config.baseDir} was used before. Pass --base-dir with a new folder.`,
     });
   }
 
@@ -76,11 +60,12 @@ export const enterUntrustedMode = Effect.fn("untrustedMode.enter")(function* (
     path: scrubbedPath,
     gitEnv,
   } = yield* auditUntrustedRepo({
-    rawRepoPath: requested,
+    rawRepoPath,
     rawPath: environment.PATH ?? environment.Path ?? environment.path ?? "",
     isolationDir,
   });
-  yield* fs.writeFileString(claimPath, repoRoot);
+  // Exclusive, so of two servers starting at once only one gets the folder.
+  yield* fs.writeFileString(claimPath, repoRoot, { flag: "wx" });
 
   const platform = yield* HostProcess.Platform;
   yield* Effect.sync(() => {
@@ -88,8 +73,8 @@ export const enterUntrustedMode = Effect.fn("untrustedMode.enter")(function* (
       if (/^GIT_/iu.test(name)) delete environment[name];
     }
     applyShellEnvironment(environment, { PATH: scrubbedPath }, platform);
-    Object.assign(environment, gitEnv, FORCED_ENVIRONMENT);
-    sealEnvironment(environment);
+    Object.assign(environment, gitEnv, HostProcess.UNTRUSTED_FORCED_ENVIRONMENT);
+    HostProcess.sealEnvironment(environment);
   });
   return { ...config, untrustedRepoPath: repoRoot };
 });

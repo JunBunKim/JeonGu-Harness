@@ -38,7 +38,6 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import { withUntrustedRestrictions } from "../policy/untrustedPolicy.ts";
 import { resolveBaseDir } from "../os-jank.ts";
 import {
   type PersistedServerRuntimeState,
@@ -108,6 +107,15 @@ export class IncompatibleServerProtocolError extends Schema.TaggedError<Incompat
 
   override get [CliError.userMessage]() {
     return this.message;
+  }
+}
+
+export class UntrustedServerLocalOnlyError extends Schema.TaggedError<UntrustedServerLocalOnlyError>()(
+  "UntrustedServerLocalOnlyError",
+  {},
+) {
+  override get message(): string {
+    return "This server runs in untrusted mode and only accepts this machine, so Tailscale Serve cannot be turned on.";
   }
 }
 
@@ -609,13 +617,10 @@ export const pairCommand = Command.make("pair", {
       let pairingBaseUrl: string;
       if (flags.tailscale) {
         // Serve stays on after this command exits, so refuse before turning it on.
-        const installed = yield* ManagedPolicy.ManagedPolicy.pipe(
+        if (target.state.untrustedMode === true) return yield* new UntrustedServerLocalOnlyError();
+        const policy = yield* ManagedPolicy.ManagedPolicy.pipe(
           Effect.provide(ManagedPolicy.layerInstalled),
         );
-        const policy =
-          target.state.untrustedMode === true
-            ? { document: withUntrustedRestrictions(installed.document) }
-            : installed;
         if (!ManagedLimits.allowsRemoteClients(policy)) {
           return yield* ManagedLimits.refuseRemoteClients(
             policy,

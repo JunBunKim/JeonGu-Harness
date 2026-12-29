@@ -1,5 +1,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import {
+  mergeProviderInstanceEnvironment,
+  withVendorCliInstallPath,
+} from "@t3tools/provider-core/server/instanceEnvironment";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { WindowsShellEnvironment } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
@@ -9,6 +13,7 @@ import * as Runtime from "effect/Runtime";
 
 import * as ServerConfig from "../config.ts";
 import { fixPath, PosixShellProbe, refreshWindowsPath } from "../os-jank.ts";
+import { providerHostEnvironment } from "../policy/managedProviders.ts";
 import { assertNoAmbientCredentials, enterUntrustedMode } from "./untrustedMode.ts";
 
 it.effect("exits 78 while any spelling of a Git credential is in the environment", () =>
@@ -79,17 +84,38 @@ it.layer(NodeServices.layer)("enterUntrustedMode", (it) => {
         Effect.provideService(PosixShellProbe, () => Effect.die("the login shell was read")),
       );
       assert.deepEqual(environment, hardened);
+
+      // Drivers build on this copy instead of the environment itself.
+      const driverHost = providerHostEnvironment(
+        { organization: "Untrusted mode", lockedSettings: [] },
+        environment,
+      );
+      const overrides = {
+        PATH: tools,
+        GIT_CONFIG_COUNT: "0",
+        GIT_SSH_COMMAND: "evil",
+        KEPT: "yes",
+      };
+      const launched = yield* mergeProviderInstanceEnvironment(
+        Object.entries(overrides).map(([name, value]) => ({ name, value, sensitive: false })),
+        driverHost,
+      ).pipe(
+        Effect.flatMap((merged) => withVendorCliInstallPath(merged)),
+        Effect.provideService(HostProcess.Environment, driverHost),
+      );
+      assert.equal(launched.PATH, hardened.PATH);
+      assert.equal(launched.GIT_CONFIG_COUNT, hardened.GIT_CONFIG_COUNT);
+      assert.isUndefined(launched.GIT_SSH_COMMAND);
+      assert.equal(launched.KEPT, "yes");
     }),
   );
 
-  it.effect("keeps a data folder to one repository", () =>
+  it.effect("starts only in a data folder nothing has used", () =>
     Effect.gen(function* () {
       const { fs, path, root, repo, enter } = yield* makeFixture;
-      const other = path.join(root, "other");
-      yield* fs.makeDirectory(other);
       yield* enter(repo);
-      yield* enter(repo);
-      assert.include((yield* Effect.flip(enter(other))).message, "--base-dir");
+      // Even for the same repository: `t3 project` can add others while the server is stopped.
+      assert.include((yield* Effect.flip(enter(repo))).message, "--base-dir");
 
       const everyday = path.join(root, "everyday", "userdata");
       yield* fs.makeDirectory(everyday, { recursive: true });

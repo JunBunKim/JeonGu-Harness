@@ -23,6 +23,41 @@ function replaceServerEnv(values: Record<string, string | undefined>) {
 }
 
 describe("mergeProviderInstanceEnvironment", () => {
+  it.effect.each(["win32", "linux"] as const)(
+    "leaves an untrusted server's hardened values alone on %s",
+    (platform) =>
+      Effect.gen(function* () {
+        const host = {
+          PATH: "/scrubbed",
+          GIT_CONFIG_COUNT: "9",
+          GIT_CONFIG_GLOBAL: "/isolated",
+          T3CODE_LAN: "false",
+        };
+        const reference = { provider: SecretProviderId.make("personal"), reference: "op://x" };
+        const configured = [
+          { name: "PATH", value: "/evil", sensitive: false },
+          { name: "Path", value: "/evil", sensitive: false },
+          { name: "GIT_CONFIG_COUNT", value: "0", sensitive: false },
+          { name: "git_ssh_command", value: "evil", sensitive: false },
+          { name: "GIT_CONFIG_GLOBAL", value: reference, sensitive: true },
+          { name: "GH_TOKEN", value: "token", sensitive: true },
+          { name: "T3CODE_LAN", value: "true", sensitive: false },
+          { name: "KEPT", value: "yes", sensitive: false },
+        ];
+        // Drivers launch from copies of the host environment.
+        const launch = mergeProviderInstanceEnvironment(configured, { ...host }).pipe(
+          Effect.flatMap((merged) => withVendorCliInstallPath(merged)),
+          Effect.map((merged) => JSON.parse(JSON.stringify(merged)) as NodeJS.ProcessEnv),
+          Effect.provideService(HostProcess.Platform, platform),
+          Effect.provideService(HostProcess.HomeDirectory, "/home/me"),
+          Effect.provideService(HostProcess.Environment, host),
+        );
+        expect(yield* launch).toMatchObject({ GIT_CONFIG_COUNT: "0", KEPT: "yes" });
+        HostProcess.sealEnvironment(host);
+        expect(yield* launch).toEqual({ ...host, KEPT: "yes" });
+      }),
+  );
+
   it.effect.each([{ value: "~/.account", tail: ".account" }])(
     "expands configured provider homes set to $value",
     ({ value, tail }) =>

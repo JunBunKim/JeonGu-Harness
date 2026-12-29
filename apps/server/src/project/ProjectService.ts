@@ -40,6 +40,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import { planThreadDeletion } from "../orchestration-v2/ThreadDeletion.ts";
 import * as ServerConfig from "../config.ts";
+import { type UntrustedRepoPath, validateUntrustedRepoPath } from "../security/untrustedPath.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { deletedProjectOverridePatch } from "../provider/ProjectSettingsOverrideSweep.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
@@ -113,7 +114,7 @@ export class ProjectNotEmptyError extends Schema.TaggedError<ProjectNotEmptyErro
 /** A change the project's rules refuse, such as an invalid script ID: the caller's input is wrong, nothing failed. */
 export class ProjectInvalidError extends Schema.TaggedError<ProjectInvalidError>()(
   "ProjectInvalidError",
-  { projectId: ProjectId, detail: Schema.String },
+  { projectId: ProjectId, detail: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {
   override get message(): string {
     return this.detail;
@@ -305,36 +306,72 @@ export const make = Effect.gen(function* () {
     return toProject(row, enrichment);
   });
 
-  const readRow = (projectId: ProjectId, options?: { readonly includeDeleted?: boolean }) =>
-    projects
-      .get(projectId, options)
-      .pipe(
-        Effect.mapError(
-          (cause) => new ProjectOperationError({ operation: "read-project", projectId, cause }),
-        ),
+  /**
+   * Stored projects are checked before anything opens their folder: other processes can write the
+   * database, and an untrusted server audited only one repository.
+   */
+  const requireAuditedRows = (
+    rows: ReadonlyArray<Pick<OrchestrationProjectShell, "workspaceRoot" | "trackedFolders">>,
+  ): Effect.Effect<void, ProjectOperationError> => {
+    if (untrustedRepoPath === null) return Effect.void;
+    for (const { workspaceRoot, trackedFolders = [] } of rows) {
+      if (workspaceRoot === untrustedRepoPath && trackedFolders.length === 0) continue;
+      return Effect.fail(
+        new ProjectOperationError({
+          operation: "read-project",
+          workspaceRoot,
+          cause: "An untrusted server opens only the repository it audited.",
+        }),
       );
+    }
+    return Effect.void;
+  };
+
+  const readRow = (projectId: ProjectId, options?: { readonly includeDeleted?: boolean }) =>
+    projects.get(projectId, options).pipe(
+      Effect.mapError(
+        (cause) => new ProjectOperationError({ operation: "read-project", projectId, cause }),
+      ),
+      Effect.tap((found) => requireAuditedRows(Option.toArray(found))),
+    );
+
+  /** The audited root when `raw` names it. Checked by spelling before anything opens the path. */
+  const auditedRoot = Effect.fn("ProjectService.auditedRoot")(function* (
+    raw: string,
+    audited: UntrustedRepoPath,
+  ) {
+    const validated = yield* validateUntrustedRepoPath(raw);
+    const windows = yield* HostProcess.isWindows;
+    const same = windows
+      ? validated.toLowerCase() === audited.toLowerCase()
+      : validated === audited;
+    return same ? audited : yield* Effect.fail("It is not the repository this server audited.");
+  });
 
   const normalizeWorkspaceRoot = (input: {
     readonly projectId?: ProjectId;
     readonly workspaceRoot: string;
     readonly createIfMissing?: boolean;
-  }) =>
-    workspacePaths
-      // Project roots are stored trimmed (TrimmedNonEmptyString), so lookups and creates must match.
-      .normalizeWorkspaceRoot(input.workspaceRoot.trim(), {
-        createIfMissing: input.createIfMissing ?? false,
-      })
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProjectOperationError({
-              operation: "normalize-workspace",
-              ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
-              workspaceRoot: input.workspaceRoot,
-              cause,
-            }),
-        ),
-      );
+  }) => {
+    const failed = (cause: unknown) =>
+      new ProjectOperationError({
+        operation: "normalize-workspace",
+        ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+        workspaceRoot: input.workspaceRoot,
+        cause,
+      });
+    if (untrustedRepoPath !== null) {
+      return auditedRoot(input.workspaceRoot, untrustedRepoPath).pipe(Effect.mapError(failed));
+    }
+    return (
+      workspacePaths
+        // Project roots are stored trimmed (TrimmedNonEmptyString), so lookups and creates must match.
+        .normalizeWorkspaceRoot(input.workspaceRoot.trim(), {
+          createIfMissing: input.createIfMissing ?? false,
+        })
+        .pipe(Effect.mapError(failed))
+    );
+  };
 
   const rejectWorktreeContainer = Effect.fn("ProjectService.rejectWorktreeContainer")(function* (
     projectId: ProjectId,
@@ -430,26 +467,16 @@ export const make = Effect.gen(function* () {
     },
   ) {
     if (untrustedRepoPath === null) return;
-    // Resolved again: the folder can have become a link since the audit.
-    const root =
-      change.workspaceRoot === undefined
-        ? untrustedRepoPath
-        : yield* fileSystem
-            .realPath(
-              yield* normalizeWorkspaceRoot({ projectId, workspaceRoot: change.workspaceRoot }),
-            )
-            .pipe(Effect.orElseSucceed(() => ""));
+    const refuse = (cause?: unknown) =>
+      new ProjectInvalidError({
+        projectId,
+        detail: `This untrusted session opens only ${untrustedRepoPath}. Start another one for a different folder.`,
+        cause,
+      });
     const added = [...(change.trackedFolders ?? []), ...(change.trackFolders ?? [])];
-    if (
-      normalizeProjectPathForComparison(root) ===
-        normalizeProjectPathForComparison(untrustedRepoPath) &&
-      added.length === 0
-    )
-      return;
-    return yield* new ProjectInvalidError({
-      projectId,
-      detail: `This untrusted session opens only ${untrustedRepoPath}. Start another one for a different folder.`,
-    });
+    if (added.length > 0) return yield* refuse();
+    if (change.workspaceRoot === undefined) return;
+    yield* auditedRoot(change.workspaceRoot, untrustedRepoPath).pipe(Effect.mapError(refuse));
   });
 
   const commit = Effect.fn("ProjectService.commit")(function* (
@@ -626,6 +653,7 @@ export const make = Effect.gen(function* () {
         : projects.findActiveByWorkspaceRoot(normalized)
     ).pipe(
       Effect.mapError((cause) => new ProjectOperationError({ operation: "list-projects", cause })),
+      Effect.tap((found) => requireAuditedRows(Option.toArray(found))),
     );
     return Option.isNone(row) ? Option.none() : Option.some(yield* hydrate(row.value));
   });
@@ -856,6 +884,7 @@ export const make = Effect.gen(function* () {
 
   const bootstrap: ProjectService["Service"]["bootstrap"] = Effect.fn("ProjectService.bootstrap")(
     function* (input) {
+      yield* requireAuditedRepo(input.projectId, input);
       const existing = yield* getByWorkspaceRoot(input.workspaceRoot);
       if (Option.isSome(existing)) return { project: existing.value, created: false };
       return { project: yield* create(input), created: true };
@@ -1026,13 +1055,12 @@ export const make = Effect.gen(function* () {
 
   const getShell: ProjectService["Service"]["getShell"] = Effect.fn("ProjectService.getShell")(
     function* (projectId) {
-      const shell = yield* projects
-        .getShell(projectId)
-        .pipe(
-          Effect.mapError(
-            (cause) => new ProjectOperationError({ operation: "read-project", projectId, cause }),
-          ),
-        );
+      const shell = yield* projects.getShell(projectId).pipe(
+        Effect.mapError(
+          (cause) => new ProjectOperationError({ operation: "read-project", projectId, cause }),
+        ),
+        Effect.tap((found) => requireAuditedRows(Option.toArray(found))),
+      );
       return Option.isNone(shell) ? shell : Option.some(yield* enrichShell(shell.value));
     },
   );
@@ -1040,21 +1068,17 @@ export const make = Effect.gen(function* () {
   const listShells: ProjectService["Service"]["listShells"] = Effect.fn(
     "ProjectService.listShells",
   )(function* (options) {
-    const shells = yield* projects
-      .listShells(options)
-      .pipe(
-        Effect.mapError(
-          (cause) => new ProjectOperationError({ operation: "list-projects", cause }),
-        ),
-      );
+    const shells = yield* projects.listShells(options).pipe(
+      Effect.mapError((cause) => new ProjectOperationError({ operation: "list-projects", cause })),
+      Effect.tap(requireAuditedRows),
+    );
     return yield* Effect.forEach(shells, enrichShell, { concurrency: 16 });
   });
 
-  const listRows = projects
-    .list()
-    .pipe(
-      Effect.mapError((cause) => new ProjectOperationError({ operation: "list-projects", cause })),
-    );
+  const listRows = projects.list().pipe(
+    Effect.mapError((cause) => new ProjectOperationError({ operation: "list-projects", cause })),
+    Effect.tap(requireAuditedRows),
+  );
 
   const snapshot = Effect.gen(function* () {
     const rows = yield* listRows;

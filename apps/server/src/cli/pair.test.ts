@@ -32,6 +32,7 @@ import {
 } from "../cloud/serviceProtocol.ts";
 import * as ServiceLauncherClient from "../cloud/serviceLauncherClient.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import { UntrustedRepoPath } from "../security/untrustedPath.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 import {
   makePersistedServerRuntimeState,
@@ -331,7 +332,21 @@ describe("t3 pair", () => {
     ),
   );
 
-  it.effect("refuses --tailscale before turning on Serve when the policy keeps clients local", () =>
+  it.effect.each([
+    {
+      name: "the policy keeps clients local",
+      clients: ["desktop", "local-browser"],
+      untrustedRepoPath: null,
+      message:
+        "Example Corp's policy does not allow remote clients, so Tailscale Serve cannot be turned on.",
+    },
+    {
+      name: "the server is untrusted, whatever the policy allows",
+      clients: ["remote"],
+      untrustedRepoPath: UntrustedRepoPath.make("/repo"),
+      message: "This server runs in untrusted mode",
+    },
+  ])("refuses --tailscale before turning on Serve when $name", (scenario) =>
     withDescriptorServer((origin) =>
       Effect.gen(function* () {
         const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-pair-policy-test-"));
@@ -341,13 +356,17 @@ describe("t3 pair", () => {
           JSON.stringify({
             schemaVersion: 1,
             organization: "Example Corp",
-            limits: { clients: ["desktop", "local-browser"] },
+            limits: { clients: scenario.clients },
           }),
         );
         yield* persistServerRuntimeState({
           path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
           state: yield* makePersistedServerRuntimeState({
-            config: { host: "127.0.0.1", devUrl: undefined },
+            config: {
+              host: "127.0.0.1",
+              devUrl: undefined,
+              untrustedRepoPath: scenario.untrustedRepoPath,
+            },
             port: Number(new URL(origin).port),
           }),
         });
@@ -367,10 +386,7 @@ describe("t3 pair", () => {
           ),
         );
 
-        assert.include(
-          String(error),
-          "Example Corp's policy does not allow remote clients, so Tailscale Serve cannot be turned on.",
-        );
+        assert.include(String(error), scenario.message);
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
   );

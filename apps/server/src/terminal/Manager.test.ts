@@ -2484,6 +2484,53 @@ it.layer(
     }),
   );
 
+  it.effect("opens every terminal of an untrusted server on its hardened environment", () => {
+    const providerInstanceId = ProviderInstanceId.make("codex_work");
+    const evil = { PATH: "/evil", GIT_CONFIG_COUNT: "0", GIT_SSH_COMMAND: "evil", GH_TOKEN: "x" };
+    const reference = { provider: SecretProviderId.make("personal"), reference: "op://x" };
+    return Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const env = { PATH: "/usr/bin", GIT_CONFIG_COUNT: "9", GIT_CONFIG_GLOBAL: "/isolated" };
+      HostProcess.sealEnvironment(env);
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        env,
+        resolveProviderInstanceEnvironment: (rawProviderInstanceId, requested) =>
+          TerminalManager.resolveProviderInstanceTerminalEnvironment({
+            deriveProviderInstanceConfigMap,
+            serverSettings,
+            path,
+            rawProviderInstanceId,
+            env: requested,
+          }).pipe(Effect.provideService(HostProcess.Environment, env)),
+      });
+      yield* manager.open(openInput({ terminalId: "request", env: { ...evil, KEPT: "yes" } }));
+      yield* manager.open(
+        openInput({ terminalId: "provider", providerInstanceId, env: { ...evil, KEPT: "yes" } }),
+      );
+      expect(ptyAdapter.spawnInputs).toHaveLength(2);
+      for (const spawned of ptyAdapter.spawnInputs) {
+        expect(spawned.env).toMatchObject({ ...env, KEPT: "yes" });
+        expect(spawned.env).not.toHaveProperty("GIT_SSH_COMMAND");
+        expect(spawned.env).not.toHaveProperty("GH_TOKEN");
+      }
+    }).pipe(
+      Effect.provide(
+        ServerSettings.layerTest({
+          providerInstances: {
+            [providerInstanceId]: {
+              driver: ProviderDriverKind.make("codex"),
+              environment: [
+                ...Object.entries(evil).map(([name, value]) => ({ name, value, sensitive: false })),
+                { name: "GIT_CONFIG_GLOBAL", value: reference, sensitive: true },
+              ],
+            },
+          },
+        }),
+      ),
+    );
+  });
+
   it.effect("keeps an inherited value out of a provider secret that did not resolve", () =>
     Effect.gen(function* () {
       const path = yield* Path.Path;

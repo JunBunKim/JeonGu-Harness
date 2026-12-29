@@ -2068,7 +2068,10 @@ function createTerminalSpawnEnv(
   browserCommand: string | undefined,
 ): NodeJS.ProcessEnv {
   const envName = (key: string) => (platform === "win32" ? key.toUpperCase() : key);
-  const unset = new Set(runtimeUnsetEnv.map(envName));
+  // An untrusted server's hardened values reach the shell whatever the request or provider says.
+  const isFixed = (key: string) =>
+    HostProcess.isEnvironmentSealed(baseEnv) && HostProcess.isUntrustedProtectedEnvName(key);
+  const unset = new Set(runtimeUnsetEnv.filter((key) => !isFixed(key)).map(envName));
   const spawnEnv: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
     if (value === undefined) continue;
@@ -2086,6 +2089,7 @@ function createTerminalSpawnEnv(
   spawnEnv.TERM_PROGRAM_VERSION = packageJson.version;
   if (runtimeEnv) {
     for (const [key, value] of Object.entries(runtimeEnv)) {
+      if (isFixed(key)) continue;
       const existingKey =
         platform === "win32"
           ? Object.keys(spawnEnv).find((candidate) => candidate.toLowerCase() === key.toLowerCase())
@@ -2212,18 +2216,20 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
 
   const windows = (yield* HostProcess.Platform) === "win32";
   const envName = (name: string) => (windows ? name.toUpperCase() : name);
+  const mayOverride = yield* HostProcess.mayOverrideEnvironment;
+  const requestEnv = Object.fromEntries(
+    Object.entries(input.env ?? {}).filter(([name]) => mayOverride(name)),
+  );
   const unset = (instance.environment ?? []).flatMap((variable) =>
-    typeof variable.value === "string" ? [] : [variable.name],
+    typeof variable.value === "string" || !mayOverride(variable.name) ? [] : [variable.name],
   );
   const unsetSet = new Set(unset.map(envName));
   // Merge instance variables against an empty base so explicit caller overrides in `input.env`
   // survive while ambient host keys are still stripped later by `createTerminalSpawnEnv`.
   const instanceResolved = yield* mergeProviderInstanceEnvironment(instance.environment, {});
   let resolved: NodeJS.ProcessEnv = {};
-  if (input.env) {
-    for (const [key, value] of Object.entries(input.env)) {
-      if (!unsetSet.has(envName(key))) resolved[key] = value;
-    }
+  for (const [key, value] of Object.entries(requestEnv)) {
+    if (!unsetSet.has(envName(key))) resolved[key] = value;
   }
   for (const [key, value] of Object.entries(instanceResolved)) {
     if (value === undefined) continue;
@@ -2243,7 +2249,7 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
       // The terminal overlays `resolved` on the host env; decide as the driver does, on both.
       const effective = yield* mergeProviderInstanceEnvironment(instance.environment, {
         ...(yield* HostProcess.Environment),
-        ...input.env,
+        ...requestEnv,
       });
       const environmentHome = effective.CODEX_HOME?.trim();
       const layout = yield* resolveCodexHomeLayout(
@@ -3694,6 +3700,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             );
             // Append managed install directories so agent commands resolve without shadowing user/system tools.
             if (
+              !HostProcess.isEnvironmentSealed(baseEnv) &&
               options.managedBinaryCacheDir !== undefined &&
               options.managedBinaryToolsDir !== undefined
             ) {
