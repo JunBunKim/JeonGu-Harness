@@ -57,17 +57,31 @@ export function computeAccountRouting({ sources, now, ...input }: RoutingInput) 
     const names = new Set(limiting.map(({ id }) => id.slice(U.SCOPED_WINDOW_PREFIX.length)));
     return [...names].toSorted().join("+") || null;
   };
-  // An instance that lists no models accepts any its driver serves, so it joins every bucket.
   const named = (slug: string) => ({ slug, name: slug, isCustom: false, capabilities: null });
-  const scoped = scopes.map(({ id }) => named(`claude-${id.slice(U.SCOPED_WINDOW_PREFIX.length)}`));
-  const listed = providers.flatMap((p) => (p.driver === "claudeAgent" ? p.models : []));
-  const unlisted = new Map<string, ReadonlyArray<ServerProviderModel>>([
-    ["antigravity", [named("gemini-"), named("claude-")]],
-    ["claudeAgent", [named("claude-"), ...scoped, ...listed]],
+  const scoped = scopes.map(({ id }) => `claude-${id.slice(U.SCOPED_WINDOW_PREFIX.length)}`);
+  const probes = new Map([
+    ["antigravity", ["gemini-", "claude-"]],
+    ["claudeAgent", ["claude-", ...scoped]],
   ]);
+  /** An instance that lists no models still accepts one, so it joins every bucket it may serve. */
+  const servedBy = (provider: ServerProvider): ReadonlyArray<ServerProviderModel> => {
+    const { driver, models } = provider;
+    if (models.length > 0) return models;
+    const hubs = U.instanceHubs(provider, sources);
+    const accounts = hubs.flatMap((hub) => hub.accounts.filter((a) => a.driver === driver));
+    // A hub answers for a model none of its accounts list with any account, so ask only for these.
+    const routed = new Set(accounts.flatMap((account) => account.models ?? []));
+    if (routed.size > 0) return [...routed].map(named);
+    const pools = probes.get(driver);
+    if (pools === undefined) return [];
+    const siblings = providers.flatMap((p) => (p.driver === driver ? p.models : []));
+    const covered = new Set(siblings.map(({ slug }) => bucketOf(driver, slug)));
+    const missing = pools.filter((slug) => !covered.has(bucketOf(driver, slug)));
+    return [...siblings, ...missing.map(named)];
+  };
   const members = providers.flatMap((provider) => {
     const { driver, instanceId: providerInstanceId } = provider;
-    const served = provider.models.length ? provider.models : (unlisted.get(driver) ?? []);
+    const served = servedBy(provider);
     const buckets = Map.groupBy(served, ({ slug }) => bucketOf(driver, slug));
     if (served.length === 0) buckets.set(null, []);
     return [...buckets].flatMap(([bucket, models]) => {

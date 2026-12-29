@@ -24,8 +24,9 @@ const base = {
   now: Date.parse("2026-06-17T00:00:00Z"),
   canDispatch: ({ instanceId }: ServerProvider) => instanceId !== "disabled",
 };
-const accountRoutes = (...providers: ServerProvider[]) =>
-  computeAccountRouting({ ...base, providers }).map(
+const accountRoutes = (...providers: ServerProvider[]) => routesWith([], ...providers);
+const routesWith = (sources: object[], ...providers: ServerProvider[]) =>
+  computeAccountRouting({ ...base, sources: sources as never, providers }).map(
     ({ driver, bucket, accounts }) =>
       `${driver}/${bucket}: ${accounts.map((route) => route.providerInstanceId).join(" ")}`,
   );
@@ -66,6 +67,28 @@ it("ranks separately metered allowances apart", () => {
     "claudeAgent/fable: d no-catalog",
     "claudeAgent/null: c d no-catalog",
   ]);
+});
+
+it("reads an account that lists no models through the models its hub or siblings name", () => {
+  const [opus, sonnet] = ["claude-opus-5-6", "claude-sonnet-5-5"];
+  const windows = [weekly(1, 19, "seven_day"), weekly(1, 19, "seven_day_opus")];
+  const empty = (id: string) => account(id, "claudeAgent", [], ...windows);
+  const origin = "https://hub.example";
+  const hub = { ...(empty("hub") as ServerProvider), auth: { endpoint: origin } } as never;
+  const serving = (model: string, usedPercent: number) => {
+    const usageLimits = { windows: [weekly(usedPercent, 23, "seven_day")] };
+    return { id: model, driver: "claudeAgent", models: [model], usageLimits };
+  };
+  // Opus is spent on the hub, and its healthy Sonnet account cannot serve it.
+  const source = { origin, accounts: [serving(opus, 100), serving(sonnet, 4)] };
+  const direct = account("direct", "claudeAgent", [opus, sonnet], ...windows);
+  const listed = routesWith([source], hub, direct, empty("empty"));
+  assert.deepStrictEqual(listed.toSorted(), [
+    "claudeAgent/null: direct empty hub",
+    "claudeAgent/opus: direct empty",
+  ]);
+  const unlisted = accountRoutes(empty("a"), empty("b"));
+  assert.deepStrictEqual(unlisted.toSorted(), ["claudeAgent/null: a b", "claudeAgent/opus: a b"]);
 });
 
 const cl = (used: number) => account("cl", "claudeAgent", ["claude"], weekly(used));
