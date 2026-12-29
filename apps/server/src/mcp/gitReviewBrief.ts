@@ -509,9 +509,10 @@ function isWithinRealRoots(
   });
 }
 
-function execGitRo(
+export function execGitRo(
   cwd: string,
   args: ReadonlyArray<string>,
+  input = "",
 ): Effect.Effect<{ readonly code: number; readonly stdout: string; readonly stderr: string }> {
   return Effect.callback((resume) => {
     const fullArgs = [
@@ -529,7 +530,7 @@ function execGitRo(
       cwd,
       ...args,
     ];
-    NodeChildProcess.execFile(
+    const child = NodeChildProcess.execFile(
       "git",
       fullArgs,
       {
@@ -554,6 +555,8 @@ function execGitRo(
         );
       },
     );
+    // Git may exit before it reads this. Its exit code then says why.
+    child.stdin?.on("error", () => undefined).end(input);
   });
 }
 
