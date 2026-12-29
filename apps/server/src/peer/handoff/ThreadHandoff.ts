@@ -45,6 +45,7 @@ import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { importedThreadId } from "../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
@@ -240,6 +241,7 @@ const make = Effect.gen(function* () {
   const httpClient = yield* HttpClient.HttpClient;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const serverConfig = yield* ServerConfig.ServerConfig;
   const random = yield* SecureRandom.SecureRandom;
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
@@ -717,6 +719,7 @@ const make = Effect.gen(function* () {
                   workspaceRoot: project.workspaceRoot,
                   trackedFolders: project.trackedFolders ?? [],
                 }).pipe(
+                  Effect.provideService(ServerConfig.ServerConfig, serverConfig),
                   Effect.provideService(FileSystem.FileSystem, fileSystem),
                   Effect.provideService(Path.Path, path),
                 )

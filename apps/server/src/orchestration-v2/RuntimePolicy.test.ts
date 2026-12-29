@@ -1,3 +1,6 @@
+// oxlint-disable effecttsgo/node-builtin-import -- FileSystem cannot create a junction.
+import * as NodeFSP from "node:fs/promises";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -10,6 +13,10 @@ import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as DateTime from "effect/DateTime";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -21,6 +28,7 @@ import * as ServerConfig from "../config.ts";
 import { WorkflowRolePolicyStore } from "../jeongu/workflowRolePolicy.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import { UntrustedRepoPath } from "../security/untrustedPath.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -119,6 +127,7 @@ const layerWorkspaceFoldersTest = (onLookup?: () => void) =>
 
 function seededProjectStoreLayer(
   trackedFolders: ReadonlyArray<{ readonly name: string; readonly path: string }> = [],
+  workspaceRoot = "/project-root",
 ) {
   const database = SqlitePersistence.layerMemory;
   const store = ProjectStore.layer.pipe(Layer.provide(database));
@@ -140,7 +149,7 @@ function seededProjectStoreLayer(
         payload: {
           projectId,
           title: "Project",
-          workspaceRoot: "/project-root",
+          workspaceRoot,
           defaultModelSelection: null,
           scripts: [],
           trackedFolders: [...trackedFolders],
@@ -153,6 +162,12 @@ function seededProjectStoreLayer(
   ).pipe(Layer.provide(store), Layer.provideMerge(database), Layer.orDie);
 }
 
+const layerConfig = () =>
+  ServerConfig.layerTest(process.cwd(), { prefix: "runtime-policy-" }).pipe(
+    Layer.provide(NodeServices.layer),
+    Layer.orDie,
+  );
+
 const layerWithPolicy = (
   policy?: ManagedPolicySummary,
   options?: {
@@ -160,6 +175,7 @@ const layerWithPolicy = (
     readonly agentEnvironment?: Layer.Layer<AgentSourceControlEnvironment.AgentSourceControlEnvironment>;
     readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
     readonly trackedFolders?: ReadonlyArray<{ readonly name: string; readonly path: string }>;
+    readonly config?: ServerConfig.ServerConfig["Service"];
   },
 ) =>
   RuntimePolicy.layerFromProjectStore.pipe(
@@ -175,7 +191,15 @@ const layerWithPolicy = (
         subscribeChanges: Effect.never,
       }),
     ),
-    Layer.provide(seededProjectStoreLayer(options?.trackedFolders)),
+    Layer.provide(
+      seededProjectStoreLayer(
+        options?.trackedFolders,
+        options?.config?.untrustedRepoPath ?? undefined,
+      ),
+    ),
+    Layer.provide(
+      options?.config === undefined ? layerConfig() : ServerConfig.layer(options.config),
+    ),
   );
 
 const layerTest = layerWithPolicy();
@@ -198,6 +222,7 @@ const layerTaskFolderPolicy = layerWithPolicy(undefined, {
   trackedFolders: [{ name: "api", path: "/tracked/api" }],
   workspaceFolders: WorkspaceFolders.layer.pipe(
     Layer.provide(Layer.mergeAll(layerTaskFolderStore, layerRealGitDriver, layerTaskFolderDb)),
+    Layer.provide(layerConfig()),
     Layer.provide(NodeServices.layer),
     Layer.orDie,
   ),
@@ -247,6 +272,68 @@ it.effect(
       assert.deepEqual(ProviderAdapter.runtimePolicyEnvironment(turn), { GH_TOKEN: "work-token" });
     }).pipe(Effect.provide(layerWithPolicy(undefined, { agentEnvironment })));
   },
+);
+
+it.effect("runs an untrusted server's turns only in what it audited, without a forge account", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const base = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "policy-cwd-" }));
+    const repo = path.join(base, "repo");
+    const agentEnvironment = Layer.succeed(
+      AgentSourceControlEnvironment.AgentSourceControlEnvironment,
+      AgentSourceControlEnvironment.AgentSourceControlEnvironment.of({
+        forCheckout: () => Effect.succeed({ GH_TOKEN: Redacted.make("work-token") }),
+      }),
+    );
+    const config = yield* ServerConfig.ServerConfig.pipe(
+      Effect.provide(
+        ServerConfig.layerTest(base, base, { untrustedRepoPath: UntrustedRepoPath.make(repo) }),
+      ),
+    );
+    const managed = path.join(config.worktreesDir, "repo", "branch");
+    const empty = path.join(config.worktreesDir, "empty");
+    const outside = path.join(base, "outside");
+    const linked = path.join(config.worktreesDir, "linked");
+    for (const folder of [repo, empty, outside]) yield* fs.makeDirectory(folder);
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const identity = ["-c", "user.name=a", "-c", "user.email=a@example.test"];
+    for (const args of [
+      ["init", "--quiet"],
+      [...identity, "commit", "--quiet", "--allow-empty", "-m", "initial"],
+      ["worktree", "add", "--quiet", managed],
+    ]) {
+      assert.equal(yield* spawner.exitCode(ChildProcess.make("git", args, { cwd: repo })), 0);
+    }
+    yield* Effect.promise(() => NodeFSP.symlink(outside, linked, "junction"));
+    yield* Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const now = yield* DateTime.now;
+      const resolve = (worktreePath: string | null) =>
+        policy.resolve({ thread: makeThread({ now, worktreePath }), modelSelection });
+      for (const [worktreePath, cwd] of [
+        [null, repo],
+        [managed, managed],
+      ] as const) {
+        const turn = yield* resolve(worktreePath);
+        assert.equal(turn.cwd, cwd);
+        assert.isUndefined(turn.environment);
+      }
+      for (const cwd of [
+        outside,
+        linked,
+        empty,
+        config.worktreesDir,
+        path.join(managed, "missing"),
+      ]) {
+        assert.equal((yield* Effect.flip(resolve(cwd)))._tag, "RuntimePolicyResolveError", cwd);
+      }
+      const moved = path.join(base, "moved");
+      yield* fs.rename(repo, moved);
+      yield* Effect.promise(() => NodeFSP.symlink(moved, repo, "junction"));
+      assert.equal((yield* Effect.flip(resolve(null)))._tag, "RuntimePolicyResolveError");
+    }).pipe(Effect.provide(layerWithPolicy(undefined, { config, agentEnvironment })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect("leaves a provider instance's own GitHub token in charge of its agents", () =>

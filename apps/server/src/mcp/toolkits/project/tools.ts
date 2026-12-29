@@ -132,7 +132,11 @@ const ProjectCreateTool = Tool.make("t3_project_create", {
     defaultModelSelection: Schema.optional(Schema.NullOr(OrchestratorMcpModelSelection)),
   }),
   success: Schema.Struct({ ...Project.fields, commitError: Schema.optional(Schema.String) }),
-  dependencies: [...shared.dependencies, ManagedProjectFolders.ManagedProjectFolders],
+  dependencies: [
+    ...shared.dependencies,
+    ManagedProjectFolders.ManagedProjectFolders,
+    ServerConfig.ServerConfig,
+  ],
 }).annotate(Tool.Destructive, true);
 const ProjectUpdateTool = Tool.make("t3_project_update", {
   ...shared,

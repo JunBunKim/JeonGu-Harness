@@ -21,6 +21,10 @@ export const PersistedServerRuntimeState = Schema.Struct({
   ownerId: Schema.optional(Schema.String),
   host: Schema.optional(Schema.String),
   privateNetworkOnly: Schema.optional(Schema.Boolean),
+  // The address the HTTP socket is bound to; `host` is only what was asked for.
+  boundHost: Schema.optional(Schema.NullOr(Schema.String)),
+  tailscaleServeEnabled: Schema.optional(Schema.Boolean),
+  untrustedMode: Schema.optional(Schema.Boolean),
   port: Schema.Int,
   origin: Schema.String,
   connectTunnel: Schema.optional(RuntimeConnectTunnel),
@@ -72,8 +76,12 @@ export const makePersistedServerRuntimeState = (input: {
   readonly config: Pick<
     ServerConfig.ServerConfig["Service"],
     "host" | "privateNetworkOnly" | "devUrl"
-  >;
+  > &
+    Partial<
+      Pick<ServerConfig.ServerConfig["Service"], "tailscaleServeEnabled" | "untrustedRepoPath">
+    >;
   readonly port: number;
+  readonly boundHost?: string;
   readonly serviceManaged?: boolean;
   readonly managedPolicy?: PersistedServerRuntimeState["managedPolicy"];
 }): Effect.Effect<PersistedServerRuntimeState> =>
@@ -82,6 +90,11 @@ export const makePersistedServerRuntimeState = (input: {
     pid: process.pid,
     ...(input.config.host ? { host: input.config.host } : {}),
     ...(input.config.privateNetworkOnly ? { privateNetworkOnly: true } : {}),
+    ...(input.boundHost === undefined ? {} : { boundHost: input.boundHost }),
+    ...(input.config.tailscaleServeEnabled === undefined
+      ? {}
+      : { tailscaleServeEnabled: input.config.tailscaleServeEnabled }),
+    untrustedMode: input.config.untrustedRepoPath != null,
     port: input.port,
     origin: runtimeOriginForConfig(input.config, input.port),
     ...(input.config.devUrl ? { devUrl: input.config.devUrl.toString() } : {}),

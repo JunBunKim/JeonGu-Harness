@@ -74,6 +74,14 @@ const lanFlag = Flag.Boolean("lan").pipe(
   Flag.optional,
 );
 
+const untrustedFlag = Flag.String("untrusted").pipe(
+  Flag.withDescription(
+    "Open only this repository, after auditing it, on a loopback-only server that holds no Git credentials. Needs a new --base-dir every time.",
+  ),
+  Flag.withMetavar("path"),
+  Flag.optional,
+);
+
 export const sharedServerCommandFlags = {
   mode: modeFlag,
   port: portFlag,
@@ -93,4 +101,5 @@ export const sharedServerCommandFlags = {
   tailscaleServeEnabled: tailscaleServeFlag,
   tailscaleServePort: tailscaleServePortFlag,
   lan: lanFlag,
+  untrusted: untrustedFlag,
 } as const;

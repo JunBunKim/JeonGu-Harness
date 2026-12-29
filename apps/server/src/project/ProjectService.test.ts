@@ -1,3 +1,6 @@
+// oxlint-disable effecttsgo/node-builtin-import -- FileSystem cannot create a junction.
+import * as NodeFSP from "node:fs/promises";
+
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -33,6 +36,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { UntrustedRepoPath } from "../security/untrustedPath.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
@@ -223,6 +227,165 @@ const layerProjectServiceDependencies = Layer.mergeAll(
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "project-service-race-" })),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
+
+it.effect("an untrusted server registers only the repository it audited", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "t3-audited-" }));
+    const [repo, other, missing] = ["repo", "other", "missing"].map((name) =>
+      path.join(root, name),
+    );
+    yield* fs.makeDirectory(repo!);
+    yield* fs.makeDirectory(other!);
+    const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
+    const config = yield* ServerConfig.ServerConfig;
+    const serviceFor = (audited: string) =>
+      ProjectService.make.pipe(
+        Effect.provideService(WorkspacePaths.WorkspacePaths, {
+          ...workspacePaths,
+          normalizeWorkspaceRoot: (folder, options) =>
+            folder === repo
+              ? workspacePaths.normalizeWorkspaceRoot(folder, options)
+              : Effect.die(`opened ${folder} before validating its path`),
+        }),
+        Effect.provideService(ServerConfig.ServerConfig, {
+          ...config,
+          untrustedRepoPath: UntrustedRepoPath.make(audited),
+        }),
+      );
+    const service = yield* serviceFor(repo!);
+    const projectId = ProjectId.make("project:audited");
+    const create = (workspaceRoot: string, trackedFolders: ReadonlyArray<ProjectTrackedFolder>) =>
+      service.create({
+        commandId: CommandId.make(`command:audited:${workspaceRoot}:${trackedFolders.length}`),
+        projectId,
+        title: "Audited",
+        workspaceRoot,
+        trackedFolders,
+        createWorkspaceRootIfMissing: true,
+      });
+    const tracked = [{ path: other!, name: "other" }];
+    const alias = path.join(root, "alias");
+    yield* Effect.promise(() => NodeFSP.symlink(repo!, alias, "junction"));
+    for (const refused of [
+      other!,
+      missing!,
+      alias,
+      `${repo} `,
+      "\\\\server\\share\\repo",
+      "//server/repo",
+    ]) {
+      assert.equal((yield* Effect.flip(create(refused, [])))._tag, "ProjectInvalidError", refused);
+      assert.equal(
+        (yield* Effect.flip(service.getByWorkspaceRoot(refused)))._tag,
+        "ProjectOperationError",
+        refused,
+      );
+    }
+    yield* Effect.flip(create(repo!, tracked));
+
+    // As on a case-sensitive volume: the folder on disk is `Twin`, the audited one was `twin`.
+    const twin = path.join(root, "Twin");
+    yield* fs.makeDirectory(twin);
+    const auditedTwin = yield* serviceFor(path.join(root, "twin"));
+    const twinInput = {
+      commandId: CommandId.make("command:audited:twin"),
+      projectId: ProjectId.make("project:twin"),
+      title: "Twin",
+      workspaceRoot: twin,
+    };
+    assert.equal((yield* Effect.flip(auditedTwin.create(twinInput)))._tag, "ProjectInvalidError");
+    assert.equal(
+      (yield* Effect.flip(auditedTwin.bootstrap(twinInput)))._tag,
+      "ProjectInvalidError",
+    );
+    assert.equal((yield* service.snapshot).projects.length, 0);
+    assert.isFalse(yield* fs.exists(missing!));
+    // Where the volume ignores case, another spelling is the same folder and is stored as audited.
+    const respelled = path.join(root, "REPO");
+    const accepted = (yield* fs.exists(respelled)) ? respelled : path.join(repo!, "..", "repo");
+    assert.equal((yield* create(accepted, [])).workspaceRoot, repo);
+
+    const update = (change: Partial<ProjectService.ProjectUpdateInput>) =>
+      service.update({
+        commandId: CommandId.make(`command:audited:${JSON.stringify(change)}`),
+        projectId,
+        ...change,
+      });
+    for (const change of [
+      { workspaceRoot: other! },
+      { trackedFolders: tracked },
+      { trackFolders: tracked },
+    ]) {
+      assert.equal((yield* Effect.flip(update(change)))._tag, "ProjectInvalidError");
+    }
+    assert.equal((yield* update({ title: "Renamed", workspaceRoot: repo! })).title, "Renamed");
+  }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
+it.effect("an untrusted server never opens the folder of a stored project it did not audit", () => {
+  const opened: Array<string> = [];
+  const repo = "/work/audited";
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const enrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
+    const noting =
+      <A>(open: (folder: string) => Effect.Effect<A>) =>
+      (folder: string) => {
+        opened.push(folder);
+        return open(folder);
+      };
+    const service = yield* ProjectService.make.pipe(
+      Effect.provideService(ProjectEnrichmentService.ProjectEnrichmentService, {
+        ...enrichment,
+        getAvailable: noting(enrichment.getAvailable),
+        readRepositoryIdentity: noting(enrichment.readRepositoryIdentity),
+      }),
+      Effect.provideService(ServerConfig.ServerConfig, {
+        ...(yield* ServerConfig.ServerConfig),
+        untrustedRepoPath: UntrustedRepoPath.make(repo),
+      }),
+    );
+    const store = (id: string, workspaceRoot: string, trackedFolders = "[]") =>
+      sql`INSERT INTO projection_projects ${sql.insert({
+        project_id: id,
+        title: id,
+        workspace_root: workspaceRoot,
+        scripts_json: "[]",
+        tracked_folders_json: trackedFolders,
+        created_at: "2026-10-01T00:00:00.000Z",
+        updated_at: "2026-10-01T00:00:00.000Z",
+        deleted_at: null,
+        auto_pull: 0,
+      })}`;
+    const id = ProjectId.make("stored");
+    const reads = {
+      getById: Effect.asVoid(service.getById(id)),
+      snapshot: Effect.asVoid(service.snapshot),
+      listPage: Effect.asVoid(service.listPage({ cursor: 0, limit: 5 })),
+      getShell: Effect.asVoid(service.getShell(id)),
+      listShells: Effect.asVoid(service.listShells()),
+    };
+    yield* store("stored", repo);
+    for (const read of Object.values(reads)) yield* read;
+    assert.deepEqual(new Set(opened), new Set([repo]));
+
+    opened.length = 0;
+    for (const [root, tracked] of [
+      ["/work/planted", "[]"],
+      [`${repo} `, "[]"],
+      [repo, '[{"path":"/work/planted","name":"planted"}]'],
+    ] as const) {
+      yield* sql`DELETE FROM projection_projects`;
+      yield* store("stored", root, tracked);
+      for (const [name, read] of Object.entries(reads)) {
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(read)), `${name} read ${root}`);
+      }
+    }
+    assert.deepEqual(opened, []);
+  }).pipe(Effect.provide(layerProjectServiceDependencies));
+});
 
 it.effect("a retry finishes saving project actions after a settings write failure", () =>
   Effect.gen(function* () {

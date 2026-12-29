@@ -779,6 +779,7 @@ export const pointServicePathAtRuntime = Effect.fn("pinnedRuntime.pointServicePa
     const path = yield* Path.Path;
     const platform = yield* HostProcess.Platform;
     const environment = yield* HostProcess.Environment;
+    if (HostProcess.isEnvironmentSealed(environment)) return;
     const servicePath = environment.PATH;
     if (environment[SERVICE_LAUNCHER_CONTEXT_ENV] === undefined || servicePath === undefined)
       return;

@@ -2279,7 +2279,7 @@ it.layer(
   );
 
   it.effect.each(["win32", "linux"] as const)(
-    "strips ambient SSH_AUTH_SOCK and GITHUB_TOKEN in interactive and provider terminals on %s",
+    "strips ambient SSH_AUTH_SOCK, GITHUB_TOKEN and GH_TOKEN in interactive and provider terminals on %s",
     (platform) =>
       Effect.gen(function* () {
         const path = yield* Path.Path;
@@ -2290,6 +2290,7 @@ it.layer(
             TEST_TERMINAL_KEEP: "keep-me",
             SSH_AUTH_SOCK: "/tmp/host-agent.sock",
             GITHUB_TOKEN: "ghp_host",
+            GH_TOKEN: "gho_host",
             ssh_auth_sock: "/tmp/lower-agent.sock",
             Github_Token: "ghp_mixed",
             OPENAI_API_KEY: "host-openai-key",
@@ -2308,7 +2309,10 @@ it.layer(
         const configuredId = ProviderInstanceId.make("codex_configured");
         yield* manager.open(openInput({ terminalId: "interactive" }));
         yield* manager.open(
-          openInput({ terminalId: "interactive-override", env: { GITHUB_TOKEN: "ghp_explicit" } }),
+          openInput({
+            terminalId: "interactive-override",
+            env: { GITHUB_TOKEN: "ghp_explicit", GH_TOKEN: "gho_explicit" },
+          }),
         );
         yield* manager.open(
           openInput({ terminalId: "provider-default", providerInstanceId: defaultId }),
@@ -2336,7 +2340,13 @@ it.layer(
           ptyAdapter.spawnInputs;
         for (const spawned of [interactive, providerDefault]) {
           expect(spawned?.env.TEST_TERMINAL_KEEP).toBe("keep-me");
-          for (const key of ["SSH_AUTH_SOCK", "GITHUB_TOKEN", "ssh_auth_sock", "Github_Token"]) {
+          for (const key of [
+            "SSH_AUTH_SOCK",
+            "GITHUB_TOKEN",
+            "GH_TOKEN",
+            "ssh_auth_sock",
+            "Github_Token",
+          ]) {
             expect(spawned?.env).not.toHaveProperty(key);
           }
         }
@@ -2349,6 +2359,9 @@ it.layer(
             expect(spawned?.env).not.toHaveProperty(key);
           }
         }
+
+        expect(interactiveOverride?.env.GH_TOKEN).toBe("gho_explicit");
+        expect(configured?.env.GH_TOKEN).toBe("gho_instance");
 
         const configuredTokenKey = platform === "win32" ? "GITHUB_TOKEN" : "Github_Token";
         expect(configured?.env[configuredTokenKey]).toBe("ghp_instance");
@@ -2369,6 +2382,7 @@ it.layer(
                   driver: ProviderDriverKind.make("codex"),
                   environment: [
                     { name: "Github_Token", value: "ghp_instance", sensitive: true },
+                    { name: "GH_TOKEN", value: "gho_instance", sensitive: true },
                     {
                       name: "SSH_AUTH_SOCK",
                       value: {
@@ -2469,6 +2483,53 @@ it.layer(
       expect(snapshot).not.toHaveProperty("providerInstanceId");
     }),
   );
+
+  it.effect("opens every terminal of an untrusted server on its hardened environment", () => {
+    const providerInstanceId = ProviderInstanceId.make("codex_work");
+    const evil = { PATH: "/evil", GIT_CONFIG_COUNT: "0", GIT_SSH_COMMAND: "evil", GH_TOKEN: "x" };
+    const reference = { provider: SecretProviderId.make("personal"), reference: "op://x" };
+    return Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const env = { PATH: "/usr/bin", GIT_CONFIG_COUNT: "9", GIT_CONFIG_GLOBAL: "/isolated" };
+      HostProcess.sealEnvironment(env);
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        env,
+        resolveProviderInstanceEnvironment: (rawProviderInstanceId, requested) =>
+          TerminalManager.resolveProviderInstanceTerminalEnvironment({
+            deriveProviderInstanceConfigMap,
+            serverSettings,
+            path,
+            rawProviderInstanceId,
+            env: requested,
+          }).pipe(Effect.provideService(HostProcess.Environment, env)),
+      });
+      yield* manager.open(openInput({ terminalId: "request", env: { ...evil, KEPT: "yes" } }));
+      yield* manager.open(
+        openInput({ terminalId: "provider", providerInstanceId, env: { ...evil, KEPT: "yes" } }),
+      );
+      expect(ptyAdapter.spawnInputs).toHaveLength(2);
+      for (const spawned of ptyAdapter.spawnInputs) {
+        expect(spawned.env).toMatchObject({ ...env, KEPT: "yes" });
+        expect(spawned.env).not.toHaveProperty("GIT_SSH_COMMAND");
+        expect(spawned.env).not.toHaveProperty("GH_TOKEN");
+      }
+    }).pipe(
+      Effect.provide(
+        ServerSettings.layerTest({
+          providerInstances: {
+            [providerInstanceId]: {
+              driver: ProviderDriverKind.make("codex"),
+              environment: [
+                ...Object.entries(evil).map(([name, value]) => ({ name, value, sensitive: false })),
+                { name: "GIT_CONFIG_GLOBAL", value: reference, sensitive: true },
+              ],
+            },
+          },
+        }),
+      ),
+    );
+  });
 
   it.effect("keeps an inherited value out of a provider secret that did not resolve", () =>
     Effect.gen(function* () {

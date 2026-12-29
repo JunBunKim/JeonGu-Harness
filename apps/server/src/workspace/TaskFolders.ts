@@ -496,6 +496,7 @@ const make = Effect.gen(function* () {
     readonly trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
   }) =>
     projectFolders(project).pipe(
+      Effect.provideService(ServerConfig.ServerConfig, config),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
     );

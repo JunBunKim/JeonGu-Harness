@@ -5,8 +5,10 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Runtime from "effect/Runtime";
+import * as Struct from "effect/Struct";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { renderBootServicePlist, renderBootServiceUnit } from "./cloud/bootService.ts";
@@ -17,6 +19,7 @@ import {
   type SupportedLauncherProtocol,
 } from "./cloud/serviceProtocol.ts";
 import * as ProcessRunner from "./processRunner.ts";
+import { UntrustedRepoPath } from "./security/untrustedPath.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 import * as ServerRuntimeState from "./serverRuntimeState.ts";
 
@@ -199,6 +202,44 @@ describe("server ownership", () => {
       );
       assert.isFalse(yield* fs.exists(statePath));
       yield* Effect.scoped(ServerOwnership.acquireServerOwnership(statePath));
+    }).pipe(Effect.provide(layerOwnership)),
+  );
+
+  it.effect("records how the server listens and still reads records without those fields", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-runtime-listener-" });
+      const statePath = path.join(root, "server-runtime.json");
+      const persisted = Effect.fnUntraced(function* (state: Effect.Success<typeof makeState>) {
+        yield* ServerRuntimeState.persistServerRuntimeState({ path: statePath, state });
+        return Option.getOrThrow(
+          yield* ServerRuntimeState.readPersistedServerRuntimeState(statePath),
+        );
+      });
+      const current = yield* persisted(
+        yield* ServerRuntimeState.makePersistedServerRuntimeState({
+          config: { host: "localhost", devUrl: undefined, tailscaleServeEnabled: true },
+          port: 3773,
+          boundHost: "127.0.0.1",
+        }),
+      );
+      assert.equal(current.host, "localhost");
+      assert.equal(current.boundHost, "127.0.0.1");
+      assert.isTrue(current.tailscaleServeEnabled);
+      assert.isFalse(current.untrustedMode);
+      const untrusted = yield* ServerRuntimeState.makePersistedServerRuntimeState({
+        config: {
+          host: "127.0.0.1",
+          devUrl: undefined,
+          untrustedRepoPath: UntrustedRepoPath.make("/repo"),
+        },
+        port: 3773,
+      });
+      assert.isTrue((yield* persisted(untrusted)).untrustedMode);
+
+      const older = Struct.omit(current, ["boundHost", "tailscaleServeEnabled", "untrustedMode"]);
+      assert.deepEqual(yield* persisted(older), older);
     }).pipe(Effect.provide(layerOwnership)),
   );
 

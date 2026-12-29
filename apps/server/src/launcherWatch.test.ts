@@ -1,3 +1,6 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Stands in for process.stdin.
+import * as NodeStream from "node:stream";
+
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -31,5 +34,29 @@ it.effect("exits when shutdown after launcher loss outlasts the grace period", (
     assert.strictEqual(exits, 1);
     yield* Deferred.succeed(cleanupDone, undefined);
     yield* Fiber.await(fiber);
+  }),
+);
+
+it.effect("stops when the launcher's pipe ends, on Windows too", () =>
+  Effect.gen(function* () {
+    const stdin = new NodeStream.PassThrough();
+    const started = yield* Deferred.make<void>();
+    let stopped = false;
+    const run = Deferred.succeed(started, undefined).pipe(
+      Effect.andThen(Effect.never),
+      Effect.onInterrupt(() => Effect.sync(() => (stopped = true))),
+    );
+    const fiber = yield* Effect.forkChild(
+      stopOnLauncherLoss(run, { stdin, exit: () => {} }).pipe(
+        Effect.provideService(HostProcess.Platform, "win32"),
+      ),
+    );
+    yield* Deferred.await(started);
+    stdin.write("ignored");
+    yield* TestClock.adjust("1 minute");
+    assert.isFalse(stopped);
+    stdin.end();
+    yield* Fiber.await(fiber);
+    assert.isTrue(stopped);
   }),
 );

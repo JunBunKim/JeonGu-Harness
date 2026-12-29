@@ -22,6 +22,7 @@ import * as SchemaIssue from "effect/SchemaIssue";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as CliError from "effect/cli/CliError";
 
+import { loopbackBindAddress } from "../auth/utils.ts";
 import { readBootstrapEnvelope } from "../bootstrap.ts";
 import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
@@ -174,6 +175,7 @@ export interface CliServerFlags {
   readonly tailscaleServeEnabled: Option.Option<boolean>;
   readonly tailscaleServePort: Option.Option<number>;
   readonly lan: Option.Option<boolean>;
+  readonly untrusted?: Option.Option<string>;
 }
 
 export interface CliAuthLocationFlags {
@@ -249,6 +251,19 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     tailscaleServePort: flags.tailscaleServePort ?? Option.none(),
     lan: flags.lan ?? Option.none(),
   } satisfies CliServerFlags;
+  const untrusted = flags.untrusted !== undefined && Option.isSome(flags.untrusted);
+  const untrustedHost = loopbackBindAddress(Option.getOrUndefined(normalizedFlags.host));
+  if (
+    untrusted &&
+    (untrustedHost === undefined ||
+      Option.contains(normalizedFlags.lan, true) ||
+      Option.contains(normalizedFlags.tailscaleServeEnabled, true))
+  ) {
+    return yield* new CliError.UserError({
+      cause:
+        "--untrusted only listens on this machine. Remove --lan, --tailscale-serve and any --host that is not loopback.",
+    });
+  }
   const bootstrapFd = Option.getOrUndefined(normalizedFlags.bootstrapFd) ?? env.bootstrapFd;
   const bootstrapEnvelope =
     bootstrapFd !== undefined
@@ -343,6 +358,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   const resourceMonitorPath = bootstrap?.resourceMonitorPath;
   const autoBootstrapProjectFromCwd = Option.getOrElse(
     resolveOptionPrecedence(
+      untrusted ? Option.some(false) : Option.none(),
       Option.fromUndefinedOr(options?.forceAutoBootstrapProjectFromCwd),
       isHeadlessStartup ? Option.some(false) : Option.none(),
       normalizedFlags.autoBootstrapProjectFromCwd,
@@ -359,6 +375,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   );
   const tailscaleServeEnabled = Option.getOrElse(
     resolveOptionPrecedence(
+      untrusted ? Option.some(false) : Option.none(),
       normalizedFlags.tailscaleServeEnabled,
       Option.fromUndefinedOr(env.tailscaleServeEnabled),
       Option.fromUndefinedOr(bootstrap?.tailscaleServeEnabled),
@@ -375,6 +392,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   );
   const staticDir = devUrl ? undefined : yield* ServerConfig.resolveStaticDir();
   const explicitHost = resolveOptionPrecedence(
+    untrusted ? Option.fromUndefinedOr(untrustedHost) : Option.none(),
     normalizedFlags.host,
     Option.fromUndefinedOr(env.host),
     Option.fromUndefinedOr(bootstrap?.host),
@@ -504,6 +522,8 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     logWebSocketEvents,
     tailscaleServeEnabled,
     tailscaleServePort,
+    // The path counts only once audited, so `enterUntrustedMode` sets it.
+    untrustedRepoPath: null,
   };
 
   return config;

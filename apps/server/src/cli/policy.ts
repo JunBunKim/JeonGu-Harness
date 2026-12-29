@@ -83,7 +83,7 @@ const showCommand = Command.make("show", projectLocationFlags).pipe(
       // The command prints the policy itself; the server's startup log line would repeat it.
       const policy = yield* ManagedPolicy.ManagedPolicy.pipe(
         Effect.provide(
-          ManagedPolicy.layer.pipe(
+          ManagedPolicy.layerInstalled.pipe(
             Layer.provide(Layer.succeed(References.MinimumLogLevel, "Warn")),
           ),
         ),

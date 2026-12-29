@@ -1,5 +1,6 @@
 import { SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE } from "@t3tools/contracts/desktopBootstrap";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -11,7 +12,7 @@ import * as CliError from "effect/cli/CliError";
 
 import { awaitServiceLauncherStop } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
-import { stopOnLauncherLoss } from "../launcherWatch.ts";
+import { stopOnLauncherLoss, UNTRUSTED_STDIN_MARKER } from "../launcherWatch.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { runServer } from "../serverStartup.ts";
 import * as AutomaticPort from "./automaticPort.ts";
@@ -46,6 +47,16 @@ const runServerCommand = Effect.fnUntraced(function* (
 ) {
   // First: a supervisor can also stop the server while it is still starting.
   yield* markServerRunning;
+  const untrustedRepo = Option.getOrUndefined(flags.untrusted ?? Option.none());
+  const UntrustedMode =
+    untrustedRepo === undefined
+      ? undefined
+      : yield* Effect.promise(() => import("../security/untrustedMode.ts"));
+  if (UntrustedMode !== undefined) yield* UntrustedMode.assertNoAmbientCredentials;
+  const environment = yield* HostProcess.Environment;
+  const stopsWithStdin = environment[UNTRUSTED_STDIN_MARKER] === "1";
+  // It describes this process's stdin only, not that of anything started from here.
+  delete environment[UNTRUSTED_STDIN_MARKER];
   const platform = yield* HostProcess.Platform;
   // Before config resolution, which claims a port and creates directories. serverStartup.ts loads
   // the application later, while the login shell runs. Windows has no login shell to wait for, and
@@ -58,7 +69,16 @@ const runServerCommand = Effect.fnUntraced(function* (
   );
   const logLevel = yield* GlobalFlag.LogLevel;
   const selectAutomaticPort = yield* AutomaticPort.make.pipe(Effect.provide(ProcessRunner.layer));
-  const config = yield* resolveServerConfig(flags, logLevel, { ...options, selectAutomaticPort });
+  const resolved = yield* resolveServerConfig(flags, logLevel, {
+    ...options,
+    selectAutomaticPort,
+    // Untrusted mode checks the data folder before anything changes it, then prepares it itself.
+    prepareDirectories: untrustedRepo === undefined,
+  });
+  const config =
+    UntrustedMode === undefined || untrustedRepo === undefined
+      ? resolved
+      : yield* UntrustedMode.enterUntrustedMode(resolved, untrustedRepo);
   // Stored project roots are trimmed, so bootstrapping here could open a sibling instead.
   if (config.autoBootstrapProjectFromCwd && config.cwd !== config.cwd.trimEnd()) {
     return yield* new CliError.UserError({
@@ -66,13 +86,21 @@ const runServerCommand = Effect.fnUntraced(function* (
         "Project paths cannot end in whitespace. Rename the folder or start JeonGu from another directory.",
     });
   }
-  const run = Effect.raceFirst(
+  const launched = Effect.raceFirst(
     DatabaseMaintenance.withReclaimOnExit(
       config,
       runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config)),
     ),
     awaitServiceLauncherStop().pipe(Effect.andThen(Effect.interrupt)),
   );
+  // The provider copied the environment, PATH included, before untrusted mode hardened it.
+  const run =
+    config.untrustedRepoPath === null
+      ? launched
+      : stopOnLauncherLoss(
+          Effect.provideService(launched, ConfigProvider.ConfigProvider, ConfigProvider.fromEnv()),
+          { stdin: stopsWithStdin ? process.stdin : undefined },
+        );
   if (config.mode !== "desktop" || config.desktopBootstrapToken === undefined) return yield* run;
   return yield* stopOnLauncherLoss(run).pipe(
     Effect.catchTags({

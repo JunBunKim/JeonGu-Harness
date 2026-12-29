@@ -19,6 +19,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { UntrustedRepoPath } from "../security/untrustedPath.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import * as WorkspaceFolders from "./WorkspaceFolders.ts";
@@ -67,10 +68,7 @@ const layerFor = (project?: {
     Layer.provide(projectStore),
     Layer.provideMerge(TaskFolderStore.layer.pipe(Layer.provide(sqlite))),
     Layer.provideMerge(
-      GitVcsDriver.layer.pipe(
-        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-workspace-folders-" })),
-        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-      ),
+      GitVcsDriver.layer.pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     ),
   );
 };
@@ -122,7 +120,45 @@ it("keeps a tracked Windows repository once even when discovery uses different c
   );
 });
 
-it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
+const layerConfig = ServerConfig.layerTest(process.cwd(), { prefix: "t3-workspace-folders-" }).pipe(
+  Layer.provideMerge(NodeServices.layer),
+);
+
+it.layer(layerConfig)("WorkspaceFolders", (it) => {
+  it.effect("finds no other repository on an untrusted server", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const config = yield* ServerConfig.ServerConfig;
+      const workspaceRoot = yield* makeTempDir;
+      for (const folder of [".git", "api/.git", "lib/.git"]) {
+        yield* fileSystem.makeDirectory(path.join(workspaceRoot, folder), { recursive: true });
+      }
+      yield* fileSystem.writeFileString(
+        path.join(workspaceRoot, ".gitmodules"),
+        '[submodule "lib"]\n\tpath = lib\n',
+      );
+      const lookup = Effect.gen(function* () {
+        const folders = yield* WorkspaceFolders.WorkspaceFolders;
+        const input = { projectId, worktreePath: null };
+        return [
+          (yield* WorkspaceFolders.discoverFolders(workspaceRoot)).map(({ name }) => name),
+          (yield* folders.forThread(input)).folders.map(({ name }) => name),
+          (yield* folders.submodules({ ...input, folders: [] })).map(({ name }) => name),
+        ];
+      }).pipe(Effect.provide(layerFor({ workspaceRoot, trackedFolders: [] })));
+
+      assert.deepEqual(yield* lookup, [["api"], ["api"], ["lib"]]);
+      assert.deepEqual(
+        yield* Effect.provideService(lookup, ServerConfig.ServerConfig, {
+          ...config,
+          untrustedRepoPath: UntrustedRepoPath.make(workspaceRoot),
+        }),
+        [[], [], []],
+      );
+    }),
+  );
+
   it.effect("keeps sibling repositories when an entry vanishes during a directory listing", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

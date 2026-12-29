@@ -236,7 +236,7 @@ export function makeApplyDesktopShellEnvironmentSnapshot(
   return Effect.fn("resourceTelemetry.desktopTelemetryReceiver.applyShellEnvironment")(function* (
     message: DesktopShellEnvironmentSnapshot,
   ) {
-    if (message.platform !== platform) return;
+    if (message.platform !== platform || HostProcess.isEnvironmentSealed(environment)) return;
     // Node's first default-CA enumeration consults process.env, so capture it before the patch.
     if (message.environment.NODE_EXTRA_CA_CERTS !== undefined && baseCertificates === undefined) {
       // Remove only the startup extras, preserving duplicates from bundled or system trust.

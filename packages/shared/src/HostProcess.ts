@@ -89,6 +89,46 @@ export const Environment = Context.Reference<NodeJS.ProcessEnv>(
   },
 );
 
+/** Ambient Git credentials: no provider or terminal inherits them. */
+export const GIT_CREDENTIAL_ENV_NAMES = ["SSH_AUTH_SOCK", "GITHUB_TOKEN", "GH_TOKEN"] as const;
+
+/** What an untrusted server sets for itself and everything it starts. */
+export const UNTRUSTED_FORCED_ENVIRONMENT = {
+  T3CODE_LAN: "false",
+  T3CODE_TAILSCALE_SERVE: "false",
+  T3CODE_TELEMETRY_ENABLED: "false",
+  T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "false",
+} as const;
+
+const PROTECTED_NAMES: ReadonlySet<string> = new Set([
+  "PATH",
+  ...GIT_CREDENTIAL_ENV_NAMES,
+  ...Object.keys(UNTRUSTED_FORCED_ENVIRONMENT),
+]);
+
+/**
+ * Whether an untrusted session decides this variable, so no setting or request may set or unset it.
+ * Every spelling counts on every platform: Git for Windows reads names without regard to case.
+ */
+export const isUntrustedProtectedEnvName = (name: string): boolean =>
+  /^GIT_/iu.test(name) || PROTECTED_NAMES.has(name.toUpperCase());
+
+const sealed = new WeakSet<NodeJS.ProcessEnv>();
+
+/** Marks a host environment that untrusted mode hardened: from now on it is final. */
+export const sealEnvironment = (environment: NodeJS.ProcessEnv): void => {
+  sealed.add(environment);
+};
+
+export const isEnvironmentSealed = (environment: NodeJS.ProcessEnv): boolean =>
+  sealed.has(environment);
+
+/** Whether a variable laid over this host's environment may reach a child process. */
+export const mayOverrideEnvironment = Effect.map(
+  Environment,
+  (host) => (name: string) => !isEnvironmentSealed(host) || !isUntrustedProtectedEnvName(name),
+);
+
 export const WorkingDirectory = Context.Reference<string>(
   "@t3tools/shared/HostProcess/WorkingDirectory",
   {

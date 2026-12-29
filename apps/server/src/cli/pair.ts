@@ -110,6 +110,15 @@ export class IncompatibleServerProtocolError extends Schema.TaggedError<Incompat
   }
 }
 
+export class UntrustedServerLocalOnlyError extends Schema.TaggedError<UntrustedServerLocalOnlyError>()(
+  "UntrustedServerLocalOnlyError",
+  {},
+) {
+  override get message(): string {
+    return "This server runs in untrusted mode and only accepts this machine, so Tailscale Serve cannot be turned on.";
+  }
+}
+
 export class TailscaleUnavailableError extends Schema.TaggedError<TailscaleUnavailableError>()(
   "TailscaleUnavailableError",
   { cause: Schema.Defect() },
@@ -419,6 +428,7 @@ const makePairServerConfig = Effect.fn(function* (input: {
     logWebSocketEvents: false,
     tailscaleServeEnabled: false,
     tailscaleServePort: DEFAULT_TAILSCALE_SERVE_PORT,
+    untrustedRepoPath: null,
   });
 });
 
@@ -607,7 +617,10 @@ export const pairCommand = Command.make("pair", {
       let pairingBaseUrl: string;
       if (flags.tailscale) {
         // Serve stays on after this command exits, so refuse before turning it on.
-        const policy = yield* ManagedPolicy.ManagedPolicy.pipe(Effect.provide(ManagedPolicy.layer));
+        if (target.state.untrustedMode === true) return yield* new UntrustedServerLocalOnlyError();
+        const policy = yield* ManagedPolicy.ManagedPolicy.pipe(
+          Effect.provide(ManagedPolicy.layerInstalled),
+        );
         if (!ManagedLimits.allowsRemoteClients(policy)) {
           return yield* ManagedLimits.refuseRemoteClients(
             policy,

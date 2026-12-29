@@ -30,6 +30,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
+import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import { parseGitfileTarget } from "../project/worktreeContainer.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -477,11 +478,17 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
 /**
  * The repositories inside a project folder, read from disk: the ones a scan finds there, less
  * those the project's `t3.json` leaves out. A folder outside it is never found this way, since
- * tracking one grants agents a place they could not reach before.
+ * tracking one grants agents a place they could not reach before. An untrusted server finds none:
+ * only its one repository was audited.
  */
 export const discoverFolders = Effect.fn("WorkspaceFolders.discover")(function* (
   workspaceRoot: string,
-): Effect.fn.Return<ReadonlyArray<ProjectTrackedFolder>, never, FileSystem.FileSystem | Path.Path> {
+): Effect.fn.Return<
+  ReadonlyArray<ProjectTrackedFolder>,
+  never,
+  FileSystem.FileSystem | Path.Path | ServerConfig.ServerConfig
+> {
+  if ((yield* ServerConfig.ServerConfig).untrustedRepoPath !== null) return [];
   const path = yield* Path.Path;
   const fileSystem = yield* FileSystem.FileSystem;
   // One discovery reads each `.gitmodules` once; a failed read is tried again.
@@ -567,7 +574,7 @@ export const projectFolders = Effect.fn("WorkspaceFolders.projectFolders")(funct
 }): Effect.fn.Return<
   ReadonlyArray<ProjectTrackedFolder>,
   never,
-  FileSystem.FileSystem | Path.Path
+  FileSystem.FileSystem | Path.Path | ServerConfig.ServerConfig
 > {
   return mergeProjectFolders(yield* discoverFolders(project.workspaceRoot), project.trackedFolders);
 });
@@ -588,6 +595,7 @@ export const sameProjectFolders = (
   });
 
 const make = Effect.gen(function* () {
+  const config = yield* ServerConfig.ServerConfig;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const projects = yield* ProjectStore.ProjectStoreV2;
@@ -619,6 +627,7 @@ const make = Effect.gen(function* () {
     readonly trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
   }) =>
     projectFolders(project).pipe(
+      Effect.provideService(ServerConfig.ServerConfig, config),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
     );
@@ -735,6 +744,7 @@ const make = Effect.gen(function* () {
   const forThread: WorkspaceFolders["Service"]["forThread"] = Effect.fn(
     "WorkspaceFolders.forThread",
   )(function* (input) {
+    if (config.untrustedRepoPath !== null) return EMPTY_WORKSPACE;
     if (input.worktreePath !== null) {
       const taskFolder = yield* taskFolders
         .findContaining(input.worktreePath)
@@ -771,6 +781,7 @@ const make = Effect.gen(function* () {
   const submodules: WorkspaceFolders["Service"]["submodules"] = Effect.fn(
     "WorkspaceFolders.submodules",
   )(function* (input) {
+    if (config.untrustedRepoPath !== null) return [];
     // A worktree can outlive its project record; its submodules are then named by where they are.
     const projectRoot = yield* readProject(input.projectId).pipe(
       Effect.map((project) => path.resolve(project.workspaceRoot)),

@@ -1,3 +1,6 @@
+// oxlint-disable effecttsgo/node-builtin-import -- FileSystem cannot create a junction.
+import * as NodeFSP from "node:fs/promises";
+
 import { assert } from "@effect/vitest";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
@@ -11,6 +14,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
+import { UntrustedRepoPath } from "../security/untrustedPath.ts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -74,6 +78,7 @@ interface LaunchFixtureOptions {
   readonly taskFolders?: Layer.Layer<TaskFolders.TaskFolders>;
   readonly generateBranchName?: TextGeneration.TextGeneration["Service"]["generateBranchName"];
   readonly serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
+  readonly untrustedRepoPath?: UntrustedRepoPath;
 }
 
 const makeLaunchFixture = (options: LaunchFixtureOptions) => {
@@ -156,7 +161,16 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
       ),
     ),
   ).pipe(Layer.provideMerge(base));
-  const layerLaunch = Layer.fresh(ThreadLaunch.layer).pipe(Layer.provideMerge(overrides));
+  const { untrustedRepoPath = null } = options;
+  const layerLaunch = Layer.fresh(ThreadLaunch.layer).pipe(
+    Layer.provideMerge(
+      Layer.effect(
+        ServerConfig.ServerConfig,
+        Effect.map(ServerConfig.ServerConfig, (config) => ({ ...config, untrustedRepoPath })),
+      ),
+    ),
+    Layer.provideMerge(overrides),
+  );
   return {
     setupCalls,
     layer: Layer.merge(layerLaunch, EffectOutbox.layer.pipe(Layer.provide(overrides))),
@@ -255,6 +269,66 @@ const preparationSettled = (threadId: ThreadId) =>
     );
     return yield* threads.getThreadProjection(threadId);
   });
+
+it.live("opens only the audited repository and its own worktrees on an untrusted server", () =>
+  withGitRepo("launch-untrusted-", ({ tmp, repo, git }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const fixture = makeLaunchFixture({
+        workspaceRoot: repo,
+        untrustedRepoPath: UntrustedRepoPath.make(repo),
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const { worktreesDir } = yield* ServerConfig.ServerConfig;
+        const outside = path.join(tmp, "outside");
+        const managed = path.join(worktreesDir, "repo", "feature");
+        yield* fs.makeDirectory(outside);
+        yield* git.execute({
+          operation: "launch-test",
+          cwd: repo,
+          args: ["worktree", "add", "-b", "feature", managed],
+        });
+        const linked = path.join(worktreesDir, "linked");
+        yield* Effect.promise(() => NodeFSP.symlink(outside, linked, "junction"));
+        const empty = path.join(worktreesDir, "empty");
+        yield* fs.makeDirectory(empty);
+
+        for (const [index, worktreePath] of [outside, linked, empty, repo].entries()) {
+          const workspaceStrategy = { type: "existing_worktree", worktreePath } as const;
+          const thread = `thread:refused:${index}`;
+          const checked = yield* Effect.flip(
+            launches.checkWorktreeBase({ projectId, workspaceStrategy }),
+          );
+          assert.equal(checked._tag, "ThreadLaunchWorktreeRefusedError");
+          const refused = yield* Effect.flip(
+            launches.launch(
+              launchInput({
+                command: `command:refused:${index}`,
+                thread,
+                workspace: workspaceStrategy,
+              }),
+            ),
+          );
+          assert.equal(refused._tag, "ThreadLaunchError");
+          assert.isNull(yield* threads.getThreadShell(ThreadId.make(thread)));
+        }
+
+        const inWorktree = yield* launches.launch(
+          launchInput({
+            command: "command:managed",
+            workspace: { type: "existing_worktree", worktreePath: managed, branch: "feature" },
+          }),
+        );
+        assert.equal(inWorktree.projection.thread.worktreePath, managed);
+        const inRoot = yield* launches.launch(launchInput({ command: "command:root" }));
+        assert.isNull(inRoot.projection.thread.worktreePath);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  ),
+);
 
 it.live("bounds concurrent first launches to one thread per command and replays idempotently", () =>
   withGitRepo("launch-concurrent-", ({ repo }) =>

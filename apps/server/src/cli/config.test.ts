@@ -355,6 +355,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         logWebSocketEvents: true,
         tailscaleServeEnabled: false,
         tailscaleServePort: 443,
+        untrustedRepoPath: null,
       });
     }),
   );
@@ -455,6 +456,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         logWebSocketEvents: false,
         tailscaleServeEnabled: false,
         tailscaleServePort: 443,
+        untrustedRepoPath: null,
       });
     }),
   );
@@ -678,6 +680,50 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         });
         expect(resolved.otlpLogsVariable).toBeUndefined();
       }),
+  );
+
+  it.effect("keeps an untrusted server on loopback whatever its environment asks for", () =>
+    Effect.gen(function* () {
+      const { join } = yield* Path.Path;
+      const baseDir = join(NodeOS.tmpdir(), "t3-cli-config-untrusted");
+      const resolve = (flags: Partial<Parameters<typeof resolveServerConfig>[0]>) =>
+        resolveServerConfig(
+          { ...minimalWebFlags(baseDir), untrusted: Option.some("/repo"), ...flags },
+          Option.none(),
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({
+                  env: {
+                    T3CODE_HOST: "0.0.0.0",
+                    T3CODE_LAN: "true",
+                    T3CODE_TAILSCALE_SERVE: "true",
+                    T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "true",
+                  },
+                }),
+              ),
+              NetService.layer,
+            ),
+          ),
+        );
+
+      expect(yield* resolve({})).toMatchObject({
+        host: "127.0.0.1",
+        tailscaleServeEnabled: false,
+        autoBootstrapProjectFromCwd: false,
+      });
+      expect((yield* resolve({ host: Option.some("::1") })).host).toBe("::1");
+      for (const exposed of [
+        { host: Option.some("0.0.0.0") },
+        { host: Option.some("192.168.1.20") },
+        { lan: Option.some(true) },
+        { tailscaleServeEnabled: Option.some(true) },
+      ]) {
+        const error = yield* Effect.flip(resolve(exposed));
+        expect(String(error)).toContain("--untrusted only listens on this machine");
+      }
+    }),
   );
 
   it.effect("listens on private networks per T3CODE_LAN, else under the service launcher", () =>

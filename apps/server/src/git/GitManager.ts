@@ -991,30 +991,49 @@ export const make = Effect.gen(function* () {
   const pullRequests = yield* PullRequestService.PullRequestService;
   const threads = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectStore.ProjectStoreV2;
-  const projectSettingsFor = Effect.fnUntraced(function* (input: {
+  interface ProjectSettingsTarget {
     readonly cwd: string;
     readonly threadId?: ThreadId | undefined;
     readonly projectId?: ProjectId | undefined;
-  }) {
+  }
+  const projectSettingsFor = Effect.fnUntraced(function* (
+    input: ProjectSettingsTarget,
+    onLookupError: "skip" | "fail",
+  ) {
+    const lookup = <E>(projectId: Effect.Effect<ProjectId | null, E>) =>
+      onLookupError === "fail" ? projectId : projectId.pipe(Effect.orElseSucceed(() => null));
     const settings = yield* serverSettingsService.getSettings;
     if (!hasProjectSettingsOverrides(settings))
       return { settings, projectId: null as ProjectId | null };
     const threadProjectId =
       input.threadId === undefined
         ? null
-        : yield* threads.getThreadShell(input.threadId).pipe(
-            Effect.map((thread) => thread?.projectId ?? null),
-            Effect.orElseSucceed(() => null),
+        : yield* lookup(
+            threads
+              .getThreadShell(input.threadId)
+              .pipe(Effect.map((thread) => thread?.projectId ?? null)),
           );
     const projectId =
       threadProjectId ??
       input.projectId ??
-      (yield* projects.findActiveByWorkspaceRoot(input.cwd).pipe(
-        Effect.map((project) => Option.getOrNull(project)?.projectId ?? null),
-        Effect.orElseSucceed(() => null),
+      (yield* lookup(
+        projects
+          .findActiveByWorkspaceRoot(input.cwd)
+          .pipe(Effect.map((project) => Option.getOrNull(project)?.projectId ?? null)),
       ));
     return { settings: resolveProjectSettings(settings, projectId).settings, projectId };
   });
+  // The driver reads null as "ask the repository's t3.json", so an unknown setting must be "none".
+  const worktreeSubmodulesFor = (input: ProjectSettingsTarget) =>
+    projectSettingsFor(input, "fail").pipe(
+      Effect.map(({ settings }) => settings.worktreeSubmodules),
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not read the submodule setting; skipping submodules", {
+          cwd: input.cwd,
+          cause,
+        }).pipe(Effect.as("none" as const)),
+      ),
+    );
   const readThreadContext = Effect.fnUntraced(
     function* (threadId: ThreadId | undefined) {
       if (threadId === undefined) return NO_THREAD_CONTEXT;
@@ -1173,12 +1192,7 @@ export const make = Effect.gen(function* () {
     "GitManager.createWorktree",
   )(function* (input, options) {
     const submodules =
-      options?.submodules !== undefined
-        ? options.submodules
-        : yield* projectSettingsFor(input).pipe(
-            Effect.map(({ settings }) => settings.worktreeSubmodules),
-            Effect.orElseSucceed(() => null),
-          );
+      options?.submodules !== undefined ? options.submodules : yield* worktreeSubmodulesFor(input);
     const result = yield* gitCore.createWorktree(input, {
       ...(yield* readWorktreeCreationSettings),
       ...options,
@@ -1202,10 +1216,7 @@ export const make = Effect.gen(function* () {
   const updateWorktreeSubmodules: GitManager["Service"]["updateWorktreeSubmodules"] = Effect.fn(
     "GitManager.updateWorktreeSubmodules",
   )(function* (input) {
-    const submodules = yield* projectSettingsFor(input).pipe(
-      Effect.map(({ settings }) => settings.worktreeSubmodules),
-      Effect.orElseSucceed(() => null),
-    );
+    const submodules = yield* worktreeSubmodulesFor(input);
     yield* gitCore.updateWorktreeSubmodules(input.worktreePath, { submodules });
   });
 
@@ -4879,10 +4890,7 @@ export const make = Effect.gen(function* () {
           {
             ...(onWorktreeClaimed ? { progress: { onWorktreeClaimed } } : {}),
             ...(yield* readWorktreeCreationSettings),
-            submodules: yield* projectSettingsFor(input).pipe(
-              Effect.map(({ settings }) => settings.worktreeSubmodules),
-              Effect.orElseSucceed(() => null),
-            ),
+            submodules: yield* worktreeSubmodulesFor(input),
           },
         );
         return yield* create.pipe(
@@ -5183,7 +5191,7 @@ export const make = Effect.gen(function* () {
         let commitMessageForStep = input.commitMessage;
         let preResolvedCommitSuggestion: CommitAndBranchSuggestion | undefined = undefined;
 
-        const textGenerationSettings = yield* projectSettingsFor(input).pipe(
+        const textGenerationSettings = yield* projectSettingsFor(input, "skip").pipe(
           Effect.flatMap(({ settings, projectId }) =>
             settings.sourceControlWriterModelSelection === null
               ? Effect.succeed({

@@ -28,6 +28,7 @@ import { museClient } from "@t3tools/provider-muse/client";
 import { openCodeClient } from "@t3tools/provider-opencode/client";
 import { piClient } from "@t3tools/provider-pi/client";
 import type { ProviderClientDefinition } from "@t3tools/provider-core/client";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
 interface KnownDriver {
   readonly label: string;
@@ -190,6 +191,7 @@ export const providerHostEnvironment = (
         }),
     });
   }
+  if (HostProcess.isEnvironmentSealed(environment)) HostProcess.sealEnvironment(next);
   return next;
 };
 

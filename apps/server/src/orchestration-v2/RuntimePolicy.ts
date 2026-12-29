@@ -10,9 +10,12 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import * as ServerConfig from "../config.ts";
 import * as WorkflowRolePolicy from "../jeongu/workflowRolePolicy.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { validateManagedWorktree } from "../security/untrustedGitConfig.ts";
+import { validateUntrustedRepoPath } from "../security/untrustedPath.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
@@ -144,11 +147,13 @@ export const layerFromProjectStore: Layer.Layer<
   | ProjectStore.ProjectStoreV2
   | ProviderInstanceRegistry.ProviderInstanceRegistry
   | ServerSettings.ServerSettingsService
+  | ServerConfig.ServerConfig
   | WorkspaceFolders.WorkspaceFolders
   | AgentSourceControlEnvironment.AgentSourceControlEnvironment
 > = Layer.effect(
   RuntimePolicyV2,
   Effect.gen(function* () {
+    const { untrustedRepoPath, worktreesDir } = yield* ServerConfig.ServerConfig;
     const projects = yield* ProjectStore.ProjectStoreV2;
     const agentEnvironment = yield* AgentSourceControlEnvironment.AgentSourceControlEnvironment;
     const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
@@ -218,6 +223,18 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
+        // Threads reach here from every client, tool and retry, so an unaudited folder stops here.
+        // Even the audited root is looked at each time: a link can have taken its place.
+        if (untrustedRepoPath !== null) {
+          const opened = yield* (
+            cwd === untrustedRepoPath
+              ? validateUntrustedRepoPath(cwd)
+              : validateManagedWorktree(worktreesDir, untrustedRepoPath, cwd)
+          ).pipe(Effect.mapError(resolveErr));
+          if (cwd === untrustedRepoPath && opened !== untrustedRepoPath) {
+            return yield* resolveErr(`The audited repository is now ${opened}.`);
+          }
+        }
         const disableAutoMemory =
           (input.thread.lineage.relationshipToParent === "subagent" &&
             input.thread.lineage.delegatedRole === "review") ||
@@ -254,7 +271,10 @@ export const layerFromProjectStore: Layer.Layer<
           ),
           Effect.orElseSucceed(() => false),
           Effect.flatMap((instanceSetsToken) =>
-            instanceSetsToken ? Effect.succeed({}) : agentEnvironment.forCheckout(cwd),
+            // An untrusted repository names its own remote, which would pick the account to hand over.
+            instanceSetsToken || untrustedRepoPath !== null
+              ? Effect.succeed({})
+              : agentEnvironment.forCheckout(cwd),
           ),
         );
         const [workspace, environment] = yield* Effect.all([readWorkspace, readEnvironment], {

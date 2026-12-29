@@ -20,6 +20,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import type * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
+import { UntrustedRepoPath } from "../security/untrustedPath.ts";
 import * as SourceControlRepositoryService from "./SourceControlRepositoryService.ts";
 
 const CLONE_URLS = {
@@ -61,6 +62,7 @@ function layer(input: {
   readonly provider?: SourceControlProvider.SourceControlProvider["Service"];
   readonly git?: Partial<GitVcsDriver.GitVcsDriver["Service"]>;
   readonly fileSystem?: FileSystem.FileSystem;
+  readonly untrustedRepoPath?: UntrustedRepoPath;
 }) {
   const provider = input.provider ?? makeProvider();
   const baseGitLayer = GitVcsDriver.layer.pipe(
@@ -105,6 +107,7 @@ function layer(input: {
       ServerConfig.layerTest(
         process.cwd(),
         input.fileSystem ? "/tmp/t3-source-control-repos" : { prefix: "t3-source-control-repos-" },
+        { untrustedRepoPath: input.untrustedRepoPath ?? null },
       ),
     ),
   );
@@ -300,6 +303,24 @@ const cloneInTemporaryDirectory = (
       });
     }).pipe(Effect.provide(layer({ git }).pipe(Layer.orDie)));
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+it.effect("refuses every clone on an untrusted server before touching the disk", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const parent = path.join(yield* fs.makeTempDirectoryScoped({ prefix: "t3-clone-" }), "new");
+    const input = { remoteUrl: CLONE_URLS.url, destinationPath: path.join(parent, "t3code") };
+    yield* Effect.gen(function* () {
+      const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
+      // The clone tracker prepares first; agents clone directly.
+      const prepared = yield* Effect.flip(service.prepareClone(input));
+      const cloned = yield* Effect.flip(service.cloneRepository(input));
+      assert.include(prepared.detail, "untrusted session");
+      assert.include(cloned.detail, "untrusted session");
+    }).pipe(Effect.provide(layer({ untrustedRepoPath: UntrustedRepoPath.make("/repo") })));
+    assert.isFalse(yield* fs.exists(parent));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
 
 it.effect("retries a clone over HTTPS when the SSH login is refused", () =>
   Effect.gen(function* () {

@@ -27,6 +27,8 @@ import * as DateTime from "effect/DateTime";
 import { workloadKey } from "../../../../../../scripts/lib/workload-memory.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
+import * as ServerConfig from "../../../config.ts";
+import { UntrustedRepoPath } from "../../../security/untrustedPath.ts";
 import * as DispatchPolicy from "../../../orchestration-v2/DispatchPolicy.ts";
 import {
   editRow,
@@ -94,6 +96,7 @@ const clientLaunchHarness = (input: {
   readonly isScratchProject?: (projectId: ProjectId) => boolean;
   readonly onDeleteProject?: (projectId: ProjectId) => void;
   readonly importThread?: ThreadImportService.ThreadImportService["Service"]["importThread"];
+  readonly untrustedRepoPath?: UntrustedRepoPath;
 }) => {
   const projectId = ProjectId.make("project:client-target");
   const modelSelection = {
@@ -324,6 +327,13 @@ const clientLaunchHarness = (input: {
       ]),
     }),
     DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer)),
+    input.untrustedRepoPath === undefined
+      ? Layer.empty
+      : ServerConfig.layerTest(
+          process.cwd(),
+          { prefix: "t3-client-untrusted-" },
+          { untrustedRepoPath: input.untrustedRepoPath },
+        ).pipe(Layer.provide(NodeServices.layer)),
   ).pipe(
     Layer.merge(
       input.policyPath === undefined
@@ -2318,6 +2328,22 @@ it.effect(
         expect([launched.length, warned.length]).toEqual(mode === "missing" ? [2, 0] : [0, 1]);
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("refuses t3_project_create on an untrusted server, even for its own repository", () =>
+  Effect.gen(function* () {
+    const untrustedRepoPath = UntrustedRepoPath.make("/projects/audited");
+    const { call } = yield* clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      launched: [],
+      untrustedRepoPath,
+    });
+    for (const input of [{ title: "New" }, { title: "Own", workspaceRoot: untrustedRepoPath }]) {
+      expect(yield* call("t3_project_create", input)).toMatchObject([
+        { isFailure: true, result: { message: expect.stringContaining("untrusted session") } },
+      ]);
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect(

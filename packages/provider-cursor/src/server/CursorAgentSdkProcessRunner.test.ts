@@ -27,6 +27,14 @@ const rawWrite = process.stdout.write.bind(process.stdout);
 const send = (msg) => rawWrite(JSON.stringify(msg) + "\\n");
 let heldSend;
 const mode = process.env.FAKE_WORKER_MODE || "ok";
+if (process.env.T3_TEST_ENV_REPORT) {
+  // Only these names: the rest of a developer's environment stays off disk and out of failures.
+  const names = ["SSH_AUTH_SOCK", "GITHUB_TOKEN", "GH_TOKEN", "T3_TEST_HOST", "T3_TEST_LAUNCH", "ELECTRON_RUN_AS_NODE"];
+  require("node:fs").writeFileSync(
+    process.env.T3_TEST_ENV_REPORT,
+    JSON.stringify(Object.fromEntries(names.map((name) => [name, process.env[name]]))),
+  );
+}
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on("line", (line) => {
@@ -208,6 +216,16 @@ rl.on("line", (line) => {
 rl.on("close", () => process.exit(0));
 `;
 
+// The runner copies the server's real process.env, so this case sets it and returns what was there.
+function replaceServerEnv(values: Record<string, string | undefined>) {
+  const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
+  for (const [key, value] of Object.entries(values)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  return previous;
+}
+
 const openInput = {
   operation: "create" as const,
   options: { model: { id: "default" } },
@@ -266,7 +284,7 @@ describe("CursorAgentSdkProcessRunner", () => {
   });
 
   it.live(
-    "runs a full session out of process with ordered deltas, scope hooks, and clean shutdown",
+    "runs a full session out of process with ordered deltas, scope hooks, no ambient credentials, and clean shutdown",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -276,11 +294,25 @@ describe("CursorAgentSdkProcessRunner", () => {
           const unregisteredPids: Array<number> = [];
           const stoppedUnits: Array<string> = [];
           const protocolEvents: Array<string> = [];
+          const fs = yield* FileSystem.FileSystem;
+          const envReport = `${scriptPath}.env.json`;
+          yield* Effect.acquireRelease(
+            Effect.sync(() =>
+              replaceServerEnv({
+                SSH_AUTH_SOCK: "/tmp/host-agent.sock",
+                GITHUB_TOKEN: "ghp_host",
+                GH_TOKEN: "gho_host",
+                T3_TEST_HOST: "kept",
+              }),
+            ),
+            (previous) => Effect.sync(() => replaceServerEnv(previous)),
+          );
 
           const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
             resolveLaunch: Effect.succeed({
               command: executable,
               args: [scriptPath],
+              env: { T3_TEST_LAUNCH: "kept", T3_TEST_ENV_REPORT: envReport },
               registerProcess: (pid) => {
                 registeredPids.push(pid);
                 return () => unregisteredPids.push(pid);
@@ -307,6 +339,11 @@ describe("CursorAgentSdkProcessRunner", () => {
           );
 
           const session = yield* runner.open(openInput);
+          assert.deepEqual(JSON.parse(yield* fs.readFileString(envReport)), {
+            T3_TEST_HOST: "kept",
+            T3_TEST_LAUNCH: "kept",
+            ELECTRON_RUN_AS_NODE: "1",
+          });
           assert.equal(session.agentId, "agent-worker-1");
           assert.isTrue(session.isAlive?.());
           const otherSession = yield* runner.open({

@@ -101,6 +101,7 @@ import {
   searchToolLabelParts,
 } from "@t3tools/shared/toolActivity";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
+import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import {
   canSuggestPrompt,
@@ -2784,7 +2785,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               agent: "acp",
               cwd,
               environment: {
-                ...(options.environment ?? hostEnvironment),
+                ...(options.environment ??
+                  (yield* mergeProviderInstanceEnvironment(undefined, hostEnvironment))),
                 ...workspaceEnvironment,
               },
             },
@@ -2925,7 +2927,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     ? options.clientTerminals.environment
                     : {
                         ...(options.clientTerminals.environment ??
-                          (yield* HostProcess.Environment)),
+                          (yield* mergeProviderInstanceEnvironment(undefined, hostEnvironment))),
                         ...workspaceEnvironment,
                       },
                 shellCommands: options.clientTerminals.shellCommands,
