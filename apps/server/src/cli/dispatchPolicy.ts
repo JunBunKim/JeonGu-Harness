@@ -9,7 +9,11 @@ import * as Command from "effect/cli/Command";
 import * as GlobalFlag from "effect/cli/GlobalFlag";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { DISPATCH_POLICY_FILE } from "../orchestration-v2/DispatchPolicy.ts";
+import {
+  DISPATCH_POLICY_FILE,
+  readDispatchPolicyLatch,
+} from "../orchestration-v2/DispatchPolicy.ts";
+import { checkDatabaseFile } from "../persistence/Migrations.ts";
 import { baseDirFlag, resolveCliAuthConfig, type CliAuthLocationFlags } from "./config.ts";
 import { inOwnerShell } from "./ownerShell.ts";
 
@@ -20,21 +24,18 @@ class DispatchPolicyResetError extends Schema.TaggedError<DispatchPolicyResetErr
   override readonly [Runtime.errorReported] = false;
 }
 
-const failedOn = (path: string) => (cause: unknown) =>
+const failedOn = (path: string) => (cause: { readonly message: string }) =>
   new DispatchPolicyResetError({
-    message: `Could not read or update ${path}, so nothing was reset.`,
+    message: `Could not read or update ${path}, so nothing was reset. ${cause.message}`,
     cause,
   });
 
-/** Runs in the caller's transaction. A database from before the latch existed has no table. */
-const deleteLatch = Effect.fn("cli.dispatchPolicy.deleteLatch")(function* (
-  sql: SqlClient.SqlClient,
-) {
-  const tables =
-    yield* sql`SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'jeongu_dispatch_policy_state'`;
-  if (tables.length === 0) return false;
-  const deleted = yield* sql`DELETE FROM jeongu_dispatch_policy_state WHERE id = 1 RETURNING id`;
-  return deleted.length > 0;
+/** Runs in the caller's transaction. */
+const deleteLatch = Effect.fn("cli.dispatchPolicy.deleteLatch")(function* () {
+  if (!(yield* readDispatchPolicyLatch())) return false;
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`DELETE FROM jeongu_dispatch_policy_state WHERE id = 1`;
+  return true;
 });
 
 const reset = Effect.fn("cli.dispatchPolicy.reset")(
@@ -61,19 +62,25 @@ const reset = Effect.fn("cli.dispatchPolicy.reset")(
       }
     });
 
+    const clearLatch = Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // A running server writes from another process.
+      yield* sql`PRAGMA busy_timeout = 5000`;
+      // A file that appeared meanwhile rolls the delete back.
+      return yield* sql.withTransaction(Effect.tap(deleteLatch(), requireNoPolicyFile));
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+
     yield* requireNoPolicyFile;
     // Opening a missing database would create an empty one.
     const cleared =
       (yield* exists(dbPath)) &&
-      (yield* Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        // A running server writes from another process.
-        yield* sql`PRAGMA busy_timeout = 5000`;
-        // A file that appeared meanwhile rolls the delete back.
-        return yield* sql.withTransaction(Effect.tap(deleteLatch(sql), requireNoPolicyFile));
-      }).pipe(
-        Effect.provide(NodeSqliteClient.layer({ filename: dbPath })),
-        Effect.catchTags({ SqlError: (cause) => Effect.fail(failedOn(dbPath)(cause)) }),
+      // Even an unused writer can checkpoint the WAL as it closes, so check read-only first.
+      (yield* Effect.andThen(checkDatabaseFile(dbPath), clearLatch).pipe(
+        Effect.catchTags({
+          SqlError: (cause) => Effect.fail(failedOn(dbPath)(cause)),
+          MigrationError: (cause) => Effect.fail(failedOn(dbPath)(cause)),
+          JeonGuMigrationError: (cause) => Effect.fail(failedOn(dbPath)(cause)),
+        }),
       ));
     yield* Console.log(
       cleared

@@ -20,6 +20,8 @@ import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
+import { checkJeonGuMigrations } from "../jeongu/JeonGuMigrations.ts";
+import { checkMigrations } from "../persistence/Migrations.ts";
 import {
   stripClaudeBackendDecoration,
   stripClaudeContextWindowSuffix,
@@ -362,44 +364,48 @@ const makeReader = Effect.fn("DispatchPolicyReader.make")(function* (policyPath:
   return { read };
 });
 
+const LATCH_MIGRATION = 13;
+
+/** The latch as another process may read it. Fails on a database this build cannot run, and never migrates it. */
+export const readDispatchPolicyLatch = Effect.fn("DispatchPolicy.readLatch")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* checkMigrations();
+  const tables =
+    yield* sql`SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'jeongu_dispatch_policy_state'`;
+  if (tables.length === 0 && (yield* checkJeonGuMigrations()).latest < LATCH_MIGRATION) {
+    return false;
+  }
+  // Fails when a migrated database has lost the table, as it does for the server.
+  const rows = yield* sql`SELECT id FROM jeongu_dispatch_policy_state WHERE id = 1`;
+  return rows.length > 0;
+});
+
 /** What the reader would report, for another process to show: it never latches or creates anything. */
 export const inspectDispatchPolicy = Effect.fn("DispatchPolicy.inspect")(function* (paths: {
   readonly stateDir: string;
   readonly dbPath: string;
-}) {
+}): Effect.fn.Return<DispatchPolicyState, never, FileSystem.FileSystem | Path.Path> {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = (yield* Path.Path).join(paths.stateDir, DISPATCH_POLICY_FILE);
-  const latchExists = Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    // A database from before the latch existed has no table.
-    const tables =
-      yield* sql`SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'jeongu_dispatch_policy_state'`;
-    if (tables.length === 0) return false;
-    return (yield* sql`SELECT id FROM jeongu_dispatch_policy_state WHERE id = 1`).length > 0;
-  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: paths.dbPath, readonly: true })));
-  return yield* Effect.gen(function* () {
-    const text = yield* fileSystem
-      .readFileString(path)
-      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
-    if (text !== undefined) {
-      return Result.match(decodePolicyJson(text), {
-        onFailure: ({ message }): DispatchPolicyState => ({
-          kind: "Invalid",
-          path,
-          reason: message,
-        }),
-        onSuccess: (file): DispatchPolicyState => ({ kind: "Loaded", policy: toPolicy(file) }),
-      });
-    }
-    const latched = (yield* fileSystem.exists(paths.dbPath)) && (yield* latchExists);
-    return latched
-      ? { kind: "MissingAfterConfigured" as const, path }
-      : { kind: "Unconfigured" as const };
-  }).pipe(
-    Effect.catch(({ message }) =>
-      Effect.succeed({ kind: "Unconfirmed" as const, path, reason: message }),
-    ),
+  const file = yield* fileSystem.readFileString(path).pipe(
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
+    Effect.result,
   );
+  if (Result.isFailure(file)) return { kind: "Invalid", path, reason: file.failure.message };
+  const latch = yield* Effect.gen(function* () {
+    if (!(yield* fileSystem.exists(paths.dbPath))) return false;
+    return yield* readDispatchPolicyLatch().pipe(
+      Effect.provide(NodeSqliteClient.layer({ filename: paths.dbPath, readonly: true })),
+    );
+  }).pipe(Effect.result);
+  if (Result.isFailure(latch)) return { kind: "Unconfirmed", path, reason: latch.failure.message };
+  if (file.success === undefined) {
+    return latch.success ? { kind: "MissingAfterConfigured", path } : { kind: "Unconfigured" };
+  }
+  const decoded = decodePolicyJson(file.success);
+  return Result.isFailure(decoded)
+    ? { kind: "Invalid", path, reason: decoded.failure.message }
+    : { kind: "Loaded", policy: toPolicy(decoded.success) };
 });
 
 export const layerFromPath = (path: string) => Layer.effect(DispatchPolicyReader, makeReader(path));

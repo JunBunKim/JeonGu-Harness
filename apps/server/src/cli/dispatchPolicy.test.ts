@@ -116,13 +116,40 @@ describe("t3 dispatch-policy reset", () => {
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 
+  it.effect(
+    "refuses a database that this build does not support or that lost its latch table",
+    () =>
+      Effect.gen(function* () {
+        const { fileSystem, baseDir, policyPath, withServer } = yield* setup();
+        yield* makePolicyWriter(policyPath)();
+        yield* withServer(
+          Effect.fnUntraced(function* (kind, sql) {
+            yield* fileSystem.remove(policyPath);
+            yield* sql`INSERT INTO jeongu_migrations (id, name, applied_at) VALUES (14, 'Future', '')`;
+            assert.include(yield* refusal(baseDir, {}), "14_Future");
+            assert.strictEqual(yield* kind, "MissingAfterConfigured");
+            assert.lengthOf(yield* sql`SELECT 1 FROM jeongu_migrations WHERE id >= 14`, 1);
+            yield* sql`DELETE FROM jeongu_migrations WHERE id = 14`;
+            yield* reset(baseDir, {});
+            assert.strictEqual(yield* kind, "Unconfigured");
+            yield* sql`DROP TABLE jeongu_dispatch_policy_state`;
+            assert.include(yield* refusal(baseDir, {}), "statev2.sqlite");
+          }),
+        );
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
   it.effect("changes nothing where no server, or only an older one, has run", () =>
     Effect.gen(function* () {
       const { fileSystem, baseDir, stateDir, withServer } = yield* setup();
       yield* reset(baseDir, {});
       assert.deepStrictEqual(yield* fileSystem.readDirectory(stateDir), []);
-      yield* withServer((_kind, sql) =>
-        Effect.andThen(sql`DROP TABLE jeongu_dispatch_policy_state`, reset(baseDir, {})),
+      yield* withServer(
+        Effect.fnUntraced(function* (_kind, sql) {
+          yield* sql`DROP TABLE jeongu_dispatch_policy_state`;
+          yield* sql`DELETE FROM jeongu_migrations WHERE id = 13`;
+          yield* reset(baseDir, {});
+        }),
       );
       assert.deepStrictEqual(yield* outcomes, ["Nothing to reset", "Nothing to reset"]);
     }).pipe(Effect.scoped, Effect.provide(testLayer)),

@@ -24,6 +24,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as TestConsole from "effect/testing/TestConsole";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { rawTieredPolicy } from "../../testkit/DispatchPolicyFixture.ts";
 import { runCliWith } from "../binCli.ts";
@@ -495,15 +496,12 @@ describe("t3 usage", () => {
         };
       });
       const accounts = ["codex: codex_work codex"];
+      const database = SqlitePersistence.layerFromPath(`${baseDir}/userdata/statev2.sqlite`);
 
       // The server latches a policy file it has seen, then loses it.
       yield* fs.writeFileString(policyPath, encodeJson(rawTieredPolicy()));
       yield* Effect.flatMap(DispatchPolicyReader, (reader) => reader.read).pipe(
-        Effect.provide(
-          layerFromPath(policyPath).pipe(
-            Layer.provide(SqlitePersistence.layerFromPath(`${baseDir}/userdata/statev2.sqlite`)),
-          ),
-        ),
+        Effect.provide(Layer.provide(layerFromPath(policyPath), database)),
       );
       yield* fs.remove(policyPath);
       assert.deepStrictEqual(yield* readRouting, {
@@ -537,21 +535,36 @@ describe("t3 usage", () => {
         ],
         policyNotices: 0,
       });
-      yield* fs.writeFileString(policyPath, "{");
-      assert.deepStrictEqual(yield* readRouting, {
-        status: "invalid",
-        accounts,
-        reviews: undefined,
-        policyNotices: 1,
-      });
-      yield* fs.remove(policyPath);
-      yield* fs.makeDirectory(policyPath);
-      assert.deepStrictEqual(yield* readRouting, {
-        status: "unconfirmed",
-        accounts,
-        reviews: undefined,
-        policyNotices: 1,
-      });
+      // The server runs nothing in these states, so none may list a review route.
+      const refused = [];
+      for (const damage of [
+        fs.writeFileString(policyPath, "{"),
+        Effect.andThen(fs.remove(policyPath), fs.makeDirectory(policyPath)),
+        fs
+          .remove(policyPath, { recursive: true })
+          .pipe(
+            Effect.andThen(
+              Effect.flatMap(
+                SqlClient.SqlClient,
+                (sql) => sql`DROP TABLE jeongu_dispatch_policy_state`,
+              ),
+            ),
+            Effect.provide(database),
+          ),
+        fs.writeFileString(policyPath, encodeJson(rawTieredPolicy())),
+      ]) {
+        yield* damage;
+        refused.push(yield* readRouting);
+      }
+      assert.deepStrictEqual(
+        refused,
+        ["invalid", "invalid", "unconfirmed", "unconfirmed"].map((status) => ({
+          status,
+          accounts,
+          reviews: undefined,
+          policyNotices: 1,
+        })),
+      );
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
   it.effect("reads token totals over RPC without double-counting reasoning", () =>
