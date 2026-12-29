@@ -930,6 +930,12 @@ export const OrchestratorMcpQuotaPoolState = Schema.Literals(QUOTA_POOL_STATES);
 export type OrchestratorMcpQuotaPoolState = typeof OrchestratorMcpQuotaPoolState.Type;
 export const ORCHESTRATOR_MCP_QUOTA_CONSTRAINT = "Provider quota pool is exhausted (out).";
 
+/** Weekly and longer windows only; null when none is reported. */
+const quotaMetrics = {
+  quotaRemainingPercent: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  quotaResetsAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+};
+
 export const OrchestratorMcpProviderCapability = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   driverKind: ProviderDriverKind,
@@ -941,8 +947,15 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
       label: Schema.optional(Schema.String),
       /** The search matched an exact catalog alias, rather than just part of a name. */
       matchedAlias: Schema.optional(Schema.Literal(true)),
-      /** Overrides the instance quota only when this model uses a different pool state. */
+      /** Each quota field is sent only when this model's value differs from the instance's. */
       quotaPoolState: Schema.optional(OrchestratorMcpQuotaPoolState),
+      ...quotaMetrics,
+      /** The dispatch policy refuses this model on every run. */
+      prohibited: Schema.optionalKey(Schema.Boolean),
+      /** The dispatch policy refuses this model on delegated, scheduled and workflow runs. */
+      manualOnly: Schema.optionalKey(Schema.Boolean),
+      lockedEffort: Schema.optionalKey(Schema.String),
+      requireExplicitEffort: Schema.optionalKey(Schema.Boolean),
       options: Schema.optional(Schema.Array(OrchestratorMcpModelOption)),
       /** Set only on the user's favorite models. */
       favorite: Schema.optional(Schema.Literal(true)),
@@ -955,6 +968,7 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
   canRunCrossProviderChildTask: Schema.Boolean,
   constraints: Schema.Array(Schema.String),
   quotaPoolState: Schema.optional(OrchestratorMcpQuotaPoolState),
+  ...quotaMetrics,
 });
 export type OrchestratorMcpProviderCapability = typeof OrchestratorMcpProviderCapability.Type;
 
@@ -1093,6 +1107,43 @@ export const OrchestratorMcpEnvironmentLinksResult = Schema.Struct({
 export type OrchestratorMcpEnvironmentLinksResult =
   typeof OrchestratorMcpEnvironmentLinksResult.Type;
 
+export const OrchestratorMcpDispatchPolicy = Schema.Struct({
+  /** Only "unconfigured" and "loaded" let work start; `reason` says how to repair the others. */
+  status: Schema.Literals([
+    "unconfigured",
+    "loaded",
+    "missing_after_configured",
+    "invalid",
+    "unconfirmed",
+  ]),
+  reason: Schema.optionalKey(Schema.String),
+  tiers: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        tier: PositiveInt,
+        label: Schema.String,
+        description: Schema.optionalKey(Schema.String),
+        models: Schema.Array(
+          Schema.Struct({
+            model: Schema.String,
+            effort: Schema.String,
+            fallbackModel: Schema.optionalKey(Schema.String),
+            fallbackEffort: Schema.optionalKey(Schema.String),
+          }),
+        ),
+      }),
+    ),
+  ),
+});
+export type OrchestratorMcpDispatchPolicy = typeof OrchestratorMcpDispatchPolicy.Type;
+
+const routedAccount = {
+  providerInstanceId: ProviderInstanceId,
+  state: OrchestratorMcpQuotaPoolState,
+  remainingPercent: Schema.NullOr(Schema.Number),
+  resetsAt: Schema.NullOr(IsoDateTime),
+};
+
 export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   parentThreadId: Schema.NullOr(ThreadId),
   inheritedProviderInstanceId: Schema.NullOr(ProviderInstanceId),
@@ -1101,6 +1152,34 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   providers: Schema.Array(OrchestratorMcpProviderCapability),
+  dispatchPolicy: Schema.optionalKey(OrchestratorMcpDispatchPolicy),
+  /** Usable accounts per separately metered allowance, first choice first. */
+  accountRouting: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        driver: ProviderDriverKind,
+        bucket: Schema.NullOr(Schema.String),
+        accounts: Schema.Array(Schema.Struct(routedAccount)),
+      }),
+    ),
+  ),
+  /** Who should review the calling thread's work, by policy tier; tier null without tiers. */
+  reviewRouting: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        ...routedAccount,
+        tier: Schema.NullOr(PositiveInt),
+        family: Schema.Literals(["claude", "codex", "gemini"]),
+        model: Schema.String,
+        /** Null leaves the model's default effort. */
+        effort: Schema.NullOr(Schema.String),
+        /** Little quota is left, or none is reported. */
+        short: Schema.Boolean,
+        /** Borrowed from the nearest tier that lists this family. */
+        standIn: Schema.Boolean,
+      }),
+    ),
+  ),
   features: Schema.Struct({
     appOwnedSubagents: Schema.Boolean,
     automaticRepositoryChecks: Schema.optionalKey(Schema.Literal(true)),

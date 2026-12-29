@@ -243,7 +243,7 @@ export const layerUncheckedForTest = Layer.succeed(DispatchPolicyReader, {
 const RESET = "run `t3 dispatch-policy reset` in an owner terminal";
 
 /** Why nothing may run in `state`, or undefined when work may proceed. */
-const refusalOf = (state: DispatchPolicyState): string | undefined => {
+export const refusalOf = (state: DispatchPolicyState): string | undefined => {
   switch (state.kind) {
     case "Loaded":
     case "Unconfigured":

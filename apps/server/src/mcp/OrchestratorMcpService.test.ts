@@ -75,9 +75,10 @@ import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts
 import {
   decodeDispatchPolicy,
   DispatchPolicyReader,
+  type DispatchPolicyState,
   layerUncheckedForTest,
 } from "../orchestration-v2/DispatchPolicy.ts";
-import { rawLivePolicy } from "../../testkit/DispatchPolicyFixture.ts";
+import { rawLivePolicy, rawTieredPolicy } from "../../testkit/DispatchPolicyFixture.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
@@ -2714,7 +2715,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     it.effect("reports only differing OpenCode quotas in the catalog and alias search", () =>
       Effect.gen(function* () {
         const decode = Schema.decodeUnknownEffect(OrchestratorMcpCapabilitiesResult);
-        const spent = { quotaPoolState: "out" } as const;
+        const spent = { quotaPoolState: "out", quotaRemainingPercent: 0 } as const;
         for (const [goUsed, consoleUsed, pool, goOverride, consoleOverride] of [
           [100, 20, "full", spent, {}],
           [20, 100, "full", {}, spent],
@@ -2871,6 +2872,210 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           yield* svc.delegateTask(scope, uq).pipe(Effect.result);
           assert.isTrue(warns.some((m) => m.includes("unknown")));
         }).pipe(Effect.provide(layer));
+      }),
+    );
+  });
+
+  describe("dispatch policy and routing", () => {
+    const [workId, offId, claudeId] = ["codex-work", "codex-off", "claudeAgent"].map((id) =>
+      ProviderInstanceId.make(id),
+    ) as [ProviderInstanceId, ProviderInstanceId, ProviderInstanceId];
+    const day = (date: number) => `1970-01-0${date}T00:00:00Z`;
+    const account = (
+      instanceId: ProviderInstanceId,
+      driver: string,
+      slugs: ReadonlyArray<string>,
+      usedPercent: number,
+      resets: number,
+      window = "weekly",
+    ): ServerProvider => ({
+      ...providerSnapshot({ instanceId, driver: ProviderDriverKind.make(driver) }),
+      models: slugs.map((slug) => ({ slug, name: slug, isCustom: false, capabilities: null })),
+      usageLimits: {
+        checkedAt: day(1),
+        windows: [{ id: window, kind: "weekly", label: "W", usedPercent, resetsAt: day(resets) }],
+      },
+    });
+    const [astra, sol] = ["gpt-6.3-astra", "gpt-6.2-sol"] as const;
+    const [opus, haiku, gemini] = ["claude-opus-5-6", "claude-haiku-5-5", "gemini-4-neon"] as const;
+    const codex = account(codexInstanceId, "codex", [astra, sol], 40, 5);
+    const claude = account(claudeId, "claudeAgent", [opus, haiku], 10, 4);
+    const providers = [
+      codex,
+      account(workId, "codex", [astra, sol], 90.4, 3),
+      // Off for the caller's project, so `delegate_task` refuses it.
+      account(offId, "codex", [astra, sol], 0, 2),
+      claude,
+      account(antigravityInstanceId, "antigravity", [gemini], 50, 6, "gemini-weekly"),
+    ];
+    const accountRouting = [
+      {
+        driver: "codex",
+        bucket: null,
+        accounts: [
+          {
+            providerInstanceId: codexInstanceId,
+            state: "full",
+            remainingPercent: 60,
+            resetsAt: day(5),
+          },
+          { providerInstanceId: workId, state: "tight", remainingPercent: 9.6, resetsAt: day(3) },
+        ],
+      },
+    ];
+    const decode = Schema.decodeUnknownEffect(OrchestratorMcpCapabilitiesResult);
+    const capabilitiesUnder = (
+      state: DispatchPolicyState,
+      options: {
+        readonly search?: string;
+        readonly providers?: ReadonlyArray<ServerProvider>;
+        readonly scope?: McpInvocationScope;
+      } = {},
+    ) =>
+      Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const { search } = options;
+        const input = search === undefined ? {} : { search };
+        return yield* decode(yield* service.capabilities(options.scope ?? scope, input));
+      }).pipe(
+        Effect.provide(
+          layerOrchestratorMcp({
+            settings: {
+              providerInstances: {
+                [workId]: { driver: "codex", enabled: true },
+                [offId]: { driver: "codex", enabled: true },
+                [antigravityInstanceId]: { driver: "antigravity", enabled: true },
+              },
+              projectSettingsOverrides: {
+                [projectId]: { providerInstances: { [offId]: { enabled: false } } },
+              },
+            },
+            providers: options.providers ?? providers,
+            adapterInstanceIds: providers.map(({ instanceId }) => instanceId),
+            wrapThreads: (real) =>
+              ThreadManagementService.ThreadManagementService.of({
+                ...real,
+                getThreadRecords: () =>
+                  Effect.succeed(parentProjection([], { instanceId: codexInstanceId, model: sol })),
+              }),
+          }).pipe(
+            Layer.provide(Layer.succeed(DispatchPolicyReader, { read: Effect.succeed(state) })),
+          ),
+        ),
+      );
+    const unconfigured = { kind: "Unconfigured" } as const;
+
+    it.effect("routes a fresh install by quota and family without a policy file", () =>
+      Effect.gen(function* () {
+        const fresh = yield* capabilitiesUnder(unconfigured);
+        assert.deepEqual(fresh.dispatchPolicy, { status: "unconfigured" });
+        assert.deepEqual(fresh.accountRouting, accountRouting as never);
+        assert.deepEqual(fresh.reviewRouting, [
+          {
+            tier: null,
+            family: "claude",
+            providerInstanceId: claudeId,
+            model: opus,
+            effort: null,
+            short: false,
+            standIn: false,
+            state: "full",
+            remainingPercent: 90,
+            resetsAt: day(4),
+          },
+        ]);
+        assert.deepInclude(fresh.providers[1], {
+          quotaPoolState: "tight",
+          quotaRemainingPercent: 9.6,
+          quotaResetsAt: day(3),
+        });
+        const single = yield* capabilitiesUnder(unconfigured, { providers: [codex, claude] });
+        assert.notProperty(single, "accountRouting");
+        const client = yield* capabilitiesUnder(unconfigured, {
+          scope: { ...scope, thread: undefined },
+        });
+        assert.notProperty(client, "reviewRouting");
+        // A linked environment on an older build sends none of these.
+        const { dispatchPolicy: _policy, accountRouting: _accounts, ...rest } = client;
+        const older = {
+          ...rest,
+          providers: rest.providers.map(
+            ({ quotaRemainingPercent: _left, quotaResetsAt: _resets, ...provider }) => provider,
+          ),
+        };
+        assert.deepEqual(yield* decode(older), older);
+      }),
+    );
+
+    it.effect("marks restricted models without hiding them and routes reviews by tier", () =>
+      Effect.gen(function* () {
+        const raw = rawTieredPolicy();
+        const policy = decodeDispatchPolicy({
+          ...raw,
+          prohibitedModels: [haiku],
+          manualOnlyModels: [opus],
+        });
+        const loaded = { kind: "Loaded", policy: policy! } as const;
+        const listed = yield* capabilitiesUnder(loaded);
+        assert.deepEqual(listed.providers[0]?.models, [
+          { id: astra, requireExplicitEffort: true },
+          { id: sol, lockedEffort: "ultra" },
+        ]);
+        assert.deepEqual(listed.providers[3]?.models, [
+          { id: opus, manualOnly: true },
+          { id: haiku, prohibited: true },
+        ]);
+        assert.equal(listed.dispatchPolicy?.status, "loaded");
+        assert.deepEqual(
+          listed.dispatchPolicy?.tiers?.map(({ tier }) => tier),
+          [1, 2, 3, 4],
+        );
+        assert.deepEqual(listed.dispatchPolicy?.tiers?.[0], {
+          tier: 1,
+          label: "heavy-audit-creative",
+          description: raw.tiers["heavy-audit-creative"]?.description as string,
+          models: [
+            { model: opus, effort: "xhigh" },
+            { model: astra, effort: "ultra" },
+            {
+              model: gemini,
+              effort: "xhigh",
+              fallbackModel: "gemini-4-carbon",
+              fallbackEffort: "high",
+            },
+          ],
+        });
+        // Claude has more quota left, but the policy keeps its models from delegated reviews.
+        assert.deepEqual(
+          listed.reviewRouting?.map(({ tier, model, effort }) => [tier, model, effort]),
+          [
+            [1, gemini, "xhigh"],
+            [2, gemini, "high"],
+            [3, gemini, "medium"],
+          ],
+        );
+        assert.deepEqual(listed.accountRouting, accountRouting as never);
+        const searched = yield* capabilitiesUnder(loaded, { search: "sol" });
+        assert.deepEqual(
+          searched.providers.flatMap(({ models }) => models.map(({ id }) => id)),
+          [sol, sol, sol],
+        );
+        assert.deepEqual(searched.reviewRouting, listed.reviewRouting);
+        assert.deepEqual(searched.accountRouting, listed.accountRouting);
+      }),
+    );
+
+    const path = "/state/orchestration-policy.json";
+    it.effect.each([
+      ["missing_after_configured", { kind: "MissingAfterConfigured", path }],
+      ["invalid", { kind: "Invalid", path, reason: "bad JSON" }],
+      ["unconfirmed", { kind: "Unconfirmed", path, reason: "database locked" }],
+    ] as const)("reports a policy that is %s and routes no review", ([status, state]) =>
+      Effect.gen(function* () {
+        const failed = yield* capabilitiesUnder(state);
+        assert.equal(failed.dispatchPolicy?.status, status);
+        assert.include(failed.dispatchPolicy?.reason, path);
+        assert.notProperty(failed, "reviewRouting");
       }),
     );
   });

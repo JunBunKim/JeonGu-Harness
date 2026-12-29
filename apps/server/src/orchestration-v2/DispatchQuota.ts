@@ -48,7 +48,8 @@ function windowQuota(w: Window, now: number): Pool {
   const long = w.windowDurationMins ? w.windowDurationMins >= 24 * 60 : w.kind !== "session";
   if (!long) return { ...UNKNOWN, state: out ? "out" : "full" };
   // `U.remainingPercent` rounds for display, which would blur thresholds and ranking.
-  const rem = 100 - Math.max(0, Math.min(100, w.usedPercent));
+  // Twelve digits drop only float noise, so 100 - 90.4 reads as 9.6.
+  const rem = Number((100 - Math.max(0, Math.min(100, w.usedPercent))).toPrecision(12));
   const usable = rem < 5 ? "low" : rem <= 20 || U.paceOf(w, now) === "ahead" ? "tight" : "full";
   const resetsAt = reset === null ? null : (w.resetsAt ?? null);
   return { state: out ? "out" : usable, remainingPercent: rem, resetsAt };
