@@ -93,7 +93,7 @@ export const WindowsPathProbe = Context.Reference<WindowsPathProbe>(
 
 const refuse = (reason: Refusal, path: string) => new UntrustedPathError({ reason, path });
 
-const readDisk = <A>(path: string, read: () => Promise<A>) =>
+export const readDisk = <A>(path: string, read: () => Promise<A>) =>
   Effect.tryPromise({
     try: read,
     catch: (cause) => new UntrustedPathError({ reason: "unreadable", path, cause }),
@@ -134,7 +134,10 @@ const refuseReparsePoint = Effect.fnUntraced(function* (path: string) {
 });
 
 /** Checks every component from the root down and returns the canonical spelling of the path. */
-const inspectLocalPath = Effect.fnUntraced(function* (raw: string, expected: "folder" | "file") {
+export const inspectLocalPath = Effect.fnUntraced(function* (
+  raw: string,
+  expected: "folder" | "file",
+) {
   const windows = yield* HostProcess.isWindows;
   const probe = yield* WindowsPathProbe;
   const path = hostPath(windows);
