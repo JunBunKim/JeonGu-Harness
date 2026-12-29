@@ -137,6 +137,11 @@ export function useSettingsEnvironmentFilter() {
   const locale = useLocale();
   const projectGroups = settingsProjectGroups(projects, groupingMode, messages, locale);
   const availableTargets = connectedSettingsTargets(environments);
+  const selectedEnvironments = useMemo(
+    () =>
+      environments.filter((entry) => selectedIds === null || selectedIds.has(entry.environmentId)),
+    [environments, selectedIds],
+  );
   const selectedTargets = useMemo(
     () =>
       availableTargets.filter(
@@ -169,6 +174,7 @@ export function useSettingsEnvironmentFilter() {
   return useMemo(
     () => ({
       availableTargets,
+      selectedEnvironments,
       selectedTargets,
       configPending,
       scopeConfigPending,
@@ -188,6 +194,7 @@ export function useSettingsEnvironmentFilter() {
     [
       environments,
       availableTargets,
+      selectedEnvironments,
       selectedTargets,
       configPending,
       scopeConfigPending,

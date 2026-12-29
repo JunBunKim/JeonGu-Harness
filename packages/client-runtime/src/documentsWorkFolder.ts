@@ -48,6 +48,39 @@ export function documentsWorkFolderLockNotice(organization: string | undefined):
   return organization ? msg`Managed by ${{ organization }}.` : msg("Managed by your organization.");
 }
 
+export interface DocumentsWorkFolderScopeEnvironment {
+  readonly environmentId: string;
+  readonly label: string;
+  readonly displayUrl: string | null;
+}
+
+function environmentAddress(environment: DocumentsWorkFolderScopeEnvironment): string {
+  if (!environment.displayUrl) return environment.environmentId;
+  try {
+    return new URL(environment.displayUrl).host || environment.displayUrl;
+  } catch {
+    return environment.displayUrl;
+  }
+}
+
+export function documentsWorkFolderTargetLabel(
+  environment: DocumentsWorkFolderScopeEnvironment,
+  scopeEnvironments: readonly DocumentsWorkFolderScopeEnvironment[],
+): string {
+  const duplicates = scopeEnvironments.filter(
+    (other) =>
+      other.environmentId !== environment.environmentId && other.label === environment.label,
+  );
+  if (duplicates.length === 0) return environment.label;
+  const address = environmentAddress(environment);
+  const secondary = duplicates.some((other) => other.displayUrl === environment.displayUrl)
+    ? environment.environmentId
+    : duplicates.some((other) => environmentAddress(other) === address)
+      ? environment.displayUrl || environment.environmentId
+      : address;
+  return `${environment.label} · ${secondary}`;
+}
+
 const decodeFolder = Schema.decodeUnknownOption(DocumentsWorkFolder);
 
 export function validateDocumentsWorkFolderDraft(

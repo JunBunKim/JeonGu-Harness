@@ -1,8 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentConnectionPhase,
-  EnvironmentServerConfig,
+import {
+  connectionCatalogDisplayUrl,
+  type EnvironmentConnectionPhase,
+  type EnvironmentServerConfig,
 } from "@t3tools/client-runtime/connection";
+import { supportsDocumentsWorkFolder } from "@t3tools/client-runtime/documents-work-folder";
 import { buildProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import {
   isSettingsConfigPending,
@@ -28,6 +30,30 @@ export interface SettingsTarget {
   readonly connection: { readonly phase: EnvironmentConnectionPhase };
   readonly serverConfig: EnvironmentServerConfig;
 }
+
+export interface SettingsScopeEnvironment {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly displayUrl: string | null;
+  readonly connection: { readonly phase: EnvironmentConnectionPhase };
+  readonly serverConfig: EnvironmentServerConfig | null;
+}
+
+export const settingsEnvironmentsAtom = Atom.make(
+  (get): ReadonlyArray<SettingsScopeEnvironment> => {
+    const environments: SettingsScopeEnvironment[] = [];
+    for (const [environmentId, presentation] of get(environmentPresentations.presentationsAtom)) {
+      environments.push({
+        environmentId,
+        label: presentation.entry.target.label,
+        displayUrl: connectionCatalogDisplayUrl(presentation.entry),
+        connection: presentation.connection,
+        serverConfig: presentation.serverConfig,
+      });
+    }
+    return environments;
+  },
+).pipe(Atom.withLabel("nitro:settings-environments"));
 
 /** Connected environments whose server config has arrived, the ones server settings can show. */
 export const settingsTargetsAtom = Atom.make((get): ReadonlyArray<SettingsTarget> => {
@@ -91,6 +117,7 @@ export function toggleSettingsScopeEnvironment(
 
 /** Multi-environment + project-group scope filter for Settings and Server Settings, matching RN. */
 export function useSettingsScopeFilter() {
+  const allEnvironments = useAtomValue(settingsEnvironmentsAtom);
   const availableTargets = useAtomValue(settingsTargetsAtom);
   const selectedIds = useAtomValue(selectedEnvironmentIdsAtom);
   const selectedProjectKey = useAtomValue(selectedSettingsProjectKeyAtom);
@@ -98,6 +125,14 @@ export function useSettingsScopeFilter() {
   const groupingMode = useAtomValue(preferencesAtom, (p) => p.projectGroupingMode);
   const m = useMessages();
   const locale = useLocale();
+
+  const selectedEnvironments = useMemo(
+    () =>
+      allEnvironments.filter(
+        (entry) => selectedIds === null || selectedIds.has(entry.environmentId),
+      ),
+    [allEnvironments, selectedIds],
+  );
 
   const selectedTargets = useMemo(
     () =>
@@ -146,6 +181,7 @@ export function useSettingsScopeFilter() {
 
   return {
     availableTargets,
+    selectedEnvironments,
     selectedTargets,
     scopeConfigPending,
     selectedIds,
@@ -175,6 +211,7 @@ export function useSettingsEnvironmentMenu({
   readonly scope: string | null;
   readonly noServerTargets: boolean;
   readonly hasAgentFeedback: boolean;
+  readonly hasDocumentsWorkFolder: boolean;
 } {
   const m = useMessages();
   const {
@@ -263,6 +300,9 @@ export function useSettingsEnvironmentMenu({
     hasAgentFeedback:
       selectedProjectKey === null &&
       selectedTargets.some((target) => target.serverConfig.environment.capabilities.agentFeedback),
+    hasDocumentsWorkFolder:
+      selectedProjectKey === null &&
+      selectedTargets.some((target) => supportsDocumentsWorkFolder(target.serverConfig)),
     filters:
       items.length === 0
         ? null

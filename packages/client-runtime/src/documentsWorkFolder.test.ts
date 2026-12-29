@@ -3,6 +3,7 @@ import { expect, it } from "vite-plus/test";
 import {
   canClearDocumentsWorkFolder,
   canSaveDocumentsWorkFolder,
+  documentsWorkFolderTargetLabel,
   isDocumentsWorkFolderLocked,
 } from "./documentsWorkFolder.ts";
 
@@ -37,4 +38,23 @@ it.each([
 ])("offers Save and Turn off for %s", (_name, input, draft, save, clear) => {
   expect(canSaveDocumentsWorkFolder({ ...input, draft })).toBe(save);
   expect(canClearDocumentsWorkFolder(input)).toBe(clear);
+});
+
+it("disambiguates duplicate environment labels by host, url, or id", () => {
+  const hostA = { environmentId: "env-a", label: "devbox", displayUrl: "https://a.example:3773" };
+  const hostB = { environmentId: "env-b", label: "devbox", displayUrl: "https://b.example:3773" };
+  const desk = { environmentId: "desk", label: "Desk", displayUrl: "https://desk.example:3773" };
+  expect(documentsWorkFolderTargetLabel(desk, [desk, hostA])).toBe("Desk");
+  expect(documentsWorkFolderTargetLabel(hostA, [hostA, hostB])).toBe("devbox · a.example:3773");
+  expect(documentsWorkFolderTargetLabel(hostB, [hostA, hostB])).toBe("devbox · b.example:3773");
+
+  const pathA = { environmentId: "env-a", label: "devbox", displayUrl: "https://h.example/a" };
+  const pathB = { environmentId: "env-b", label: "devbox", displayUrl: "https://h.example/b" };
+  expect(documentsWorkFolderTargetLabel(pathA, [pathA, pathB])).toBe(
+    "devbox · https://h.example/a",
+  );
+
+  const sameA = { environmentId: "env-a", label: "devbox", displayUrl: null };
+  const sameB = { environmentId: "env-b", label: "devbox", displayUrl: null };
+  expect(documentsWorkFolderTargetLabel(sameA, [sameA, sameB])).toBe("devbox · env-a");
 });

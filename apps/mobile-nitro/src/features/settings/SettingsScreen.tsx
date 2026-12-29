@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { DOCUMENTS_WORK_FOLDER_COPY } from "@t3tools/client-runtime/documents-work-folder";
 import { languageSearchTerms } from "@t3tools/client-runtime/locales";
 import { msg, type Msg } from "gt-i18n";
 import { useMemo, useState } from "react";
@@ -191,6 +192,7 @@ function settingsSections(input: {
   readonly accountLoaded: boolean;
   readonly noServerTargets: boolean;
   readonly hasAgentFeedback: boolean;
+  readonly hasDocumentsWorkFolder: boolean;
   readonly m: MessageResolver;
 }): ReadonlyArray<SettingsListSection> {
   const m = input.m;
@@ -563,6 +565,7 @@ function settingsSections(input: {
             ...(input.hasAgentFeedback
               ? [msg({ context: "settings search keyword" })`agent feedback`]
               : []),
+            ...(input.hasDocumentsWorkFolder ? [DOCUMENTS_WORK_FOLDER_COPY.title] : []),
             msg({ context: "settings search keyword" })`keep awake`,
           ],
           open: serverPage("maintenance"),
@@ -645,7 +648,7 @@ export function SettingsScreen() {
       ? m(msg("Sign in"))
       : (account.email ?? m(msg("Signed in")));
   const environmentCount = catalog.entries.size;
-  const { noServerTargets, hasAgentFeedback } = environmentMenu;
+  const { noServerTargets, hasAgentFeedback, hasDocumentsWorkFolder } = environmentMenu;
   const allSections = useMemo(
     () =>
       settingsSections({
@@ -655,6 +658,7 @@ export function SettingsScreen() {
         accountLoaded,
         noServerTargets,
         hasAgentFeedback,
+        hasDocumentsWorkFolder,
         m,
       }),
     [
@@ -664,6 +668,7 @@ export function SettingsScreen() {
       accountLoaded,
       noServerTargets,
       hasAgentFeedback,
+      hasDocumentsWorkFolder,
       m,
     ],
   );

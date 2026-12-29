@@ -33,6 +33,7 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { BranchNamingSettings } from "./components/BranchNamingSettings";
 import { DatabaseStorageNotice } from "./components/DatabaseStorageNotice";
+import { DocumentsWorkFolderSection } from "./components/DocumentsWorkFolderSection";
 import { StaleProposalCardsSection } from "./components/StaleProposalCardsSection";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -204,8 +205,13 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   const environmentMenu = useSettingsEnvironmentMenu();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
-  const { selectedTargets, scopeConfigPending, projectGroups, selectedProjectKey } =
-    useSettingsEnvironmentFilter();
+  const {
+    selectedEnvironments,
+    selectedTargets,
+    scopeConfigPending,
+    projectGroups,
+    selectedProjectKey,
+  } = useSettingsEnvironmentFilter();
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
   const writableEnvironments = useEnvironmentsWithScope(selectedTargets, AuthSettingsWriteScope);
   const projectSelected = selectedProjectKey !== null;
@@ -719,6 +725,9 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                 </SettingsSection>
                 {!projectSelected ? (
                   <AgentFeedbackSection targets={selectedTargets} writable={writableEnvironments} />
+                ) : null}
+                {!projectSelected ? (
+                  <DocumentsWorkFolderSection environments={selectedEnvironments} />
                 ) : null}
                 {!projectSelected ? <StaleProposalCardsSection targets={selectedTargets} /> : null}
               </>
