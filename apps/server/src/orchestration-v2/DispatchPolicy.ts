@@ -243,7 +243,7 @@ export const layerUncheckedForTest = Layer.succeed(DispatchPolicyReader, {
 const RESET = "run `t3 dispatch-policy reset` in an owner terminal";
 
 /** Why nothing may run in `state`, or undefined when work may proceed. */
-const refusalOf = (state: DispatchPolicyState): string | undefined => {
+export const refusalOf = (state: DispatchPolicyState): string | undefined => {
   switch (state.kind) {
     case "Loaded":
     case "Unconfigured":
@@ -360,6 +360,46 @@ const makeReader = Effect.fn("DispatchPolicyReader.make")(function* (policyPath:
   // Latches a file that is already there before anything asks for it.
   yield* read;
   return { read };
+});
+
+/** What the reader would report, for another process to show: it never latches or creates anything. */
+export const inspectDispatchPolicy = Effect.fn("DispatchPolicy.inspect")(function* (paths: {
+  readonly stateDir: string;
+  readonly dbPath: string;
+}) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = (yield* Path.Path).join(paths.stateDir, DISPATCH_POLICY_FILE);
+  const latchExists = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    // A database from before the latch existed has no table.
+    const tables =
+      yield* sql`SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'jeongu_dispatch_policy_state'`;
+    if (tables.length === 0) return false;
+    return (yield* sql`SELECT id FROM jeongu_dispatch_policy_state WHERE id = 1`).length > 0;
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: paths.dbPath, readonly: true })));
+  return yield* Effect.gen(function* () {
+    const text = yield* fileSystem
+      .readFileString(path)
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
+    if (text !== undefined) {
+      return Result.match(decodePolicyJson(text), {
+        onFailure: ({ message }): DispatchPolicyState => ({
+          kind: "Invalid",
+          path,
+          reason: message,
+        }),
+        onSuccess: (file): DispatchPolicyState => ({ kind: "Loaded", policy: toPolicy(file) }),
+      });
+    }
+    const latched = (yield* fileSystem.exists(paths.dbPath)) && (yield* latchExists);
+    return latched
+      ? { kind: "MissingAfterConfigured" as const, path }
+      : { kind: "Unconfigured" as const };
+  }).pipe(
+    Effect.catch(({ message }) =>
+      Effect.succeed({ kind: "Unconfirmed" as const, path, reason: message }),
+    ),
+  );
 });
 
 export const layerFromPath = (path: string) => Layer.effect(DispatchPolicyReader, makeReader(path));

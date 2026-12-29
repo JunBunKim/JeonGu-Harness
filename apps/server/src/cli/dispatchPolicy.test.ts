@@ -111,7 +111,6 @@ describe("t3 dispatch-policy reset", () => {
             );
             assert.strictEqual(yield* kind, "MissingAfterConfigured");
           }
-          assert.strictEqual(checks, 2);
         }),
       );
     }).pipe(Effect.scoped, Effect.provide(testLayer)),

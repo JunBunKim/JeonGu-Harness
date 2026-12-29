@@ -14,6 +14,7 @@ import { ServerConfig } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { UsageDay, UsageTokenTotals, type UsageSummary } from "@t3tools/contracts/usage";
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -26,6 +27,8 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import { rawTieredPolicy } from "../../testkit/DispatchPolicyFixture.ts";
 import { runCliWith } from "../binCli.ts";
+import { DispatchPolicyReader, layerFromPath } from "../orchestration-v2/DispatchPolicy.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { redactServerSettingsForClient } from "../serverSettings.ts";
 
 const encodeConfig = Schema.encodeSync(ServerConfig);
@@ -487,15 +490,34 @@ describe("t3 usage", () => {
               ([author, routes]) =>
                 `${author}: ${routes.map((r) => `${r.tier} ${r.providerInstanceId} ${r.effort}`).join(", ")}`,
             ),
-          policyNotices: report.notices.filter((notice) =>
-            notice.includes("orchestration-policy.json"),
-          ).length,
+          policyNotices: report.notices.filter((notice) => notice.includes("Dispatch policy"))
+            .length,
         };
       });
       const accounts = ["codex: codex_work codex"];
 
+      // The server latches a policy file it has seen, then loses it.
+      yield* fs.writeFileString(policyPath, encodeJson(rawTieredPolicy()));
+      yield* Effect.flatMap(DispatchPolicyReader, (reader) => reader.read).pipe(
+        Effect.provide(
+          layerFromPath(policyPath).pipe(
+            Layer.provide(SqlitePersistence.layerFromPath(`${baseDir}/userdata/statev2.sqlite`)),
+          ),
+        ),
+      );
+      yield* fs.remove(policyPath);
       assert.deepStrictEqual(yield* readRouting, {
-        status: "absent",
+        status: "missing_after_configured",
+        accounts,
+        reviews: undefined,
+        policyNotices: 1,
+      });
+      assert.include((yield* TestConsole.logLines).at(-1), "t3 dispatch-policy reset");
+      yield* runCli(["dispatch-policy", "reset", "--base-dir", baseDir]).pipe(
+        Effect.provideService(HostProcess.Environment, {}),
+      );
+      assert.deepStrictEqual(yield* readRouting, {
+        status: "unconfigured",
         accounts,
         reviews: [
           "claude: null codex_work null",
@@ -518,6 +540,14 @@ describe("t3 usage", () => {
       yield* fs.writeFileString(policyPath, "{");
       assert.deepStrictEqual(yield* readRouting, {
         status: "invalid",
+        accounts,
+        reviews: undefined,
+        policyNotices: 1,
+      });
+      yield* fs.remove(policyPath);
+      yield* fs.makeDirectory(policyPath);
+      assert.deepStrictEqual(yield* readRouting, {
+        status: "unconfirmed",
         accounts,
         reviews: undefined,
         policyNotices: 1,

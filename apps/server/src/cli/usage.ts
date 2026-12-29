@@ -26,11 +26,9 @@ import * as Console from "effect/Console";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 import * as Socket from "effect/socket/Socket";
@@ -45,9 +43,9 @@ import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
 import {
-  decodeDispatchPolicy,
-  DISPATCH_POLICY_FILE,
-  type DispatchPolicy,
+  type DispatchPolicyState,
+  inspectDispatchPolicy,
+  refusalOf,
 } from "../orchestration-v2/DispatchPolicy.ts";
 import {
   computeAccountRouting,
@@ -64,7 +62,6 @@ class UsageCommandError extends Schema.TaggedError<UsageCommandError>()("UsageCo
 }
 
 const encodeReport = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
-const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const isUsageCommandError = Schema.is(UsageCommandError);
 const CalendarDay = UsageDay.check(
   Schema.makeFilter(
@@ -81,32 +78,15 @@ const reportWindow = (window: ServerProviderUsageWindow) => ({
   remainingPercent: remainingPercent(window),
 });
 
-type PolicyFile =
-  | { readonly status: "loaded"; readonly policy: DispatchPolicy }
-  | { readonly status: "absent"; readonly policy: undefined }
-  | { readonly status: "invalid"; readonly path: string };
+const POLICY_STATUS = {
+  Loaded: "loaded",
+  Unconfigured: "unconfigured",
+  MissingAfterConfigured: "missing_after_configured",
+  Invalid: "invalid",
+  Unconfirmed: "unconfirmed",
+} as const;
 
-/** Reads the file alone. Only the server knows whether a missing one was ever configured. */
-const readPolicyFile = Effect.fn("cli.usage.readPolicyFile")(function* (stateDir: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = (yield* Path.Path).join(stateDir, DISPATCH_POLICY_FILE);
-  return yield* fs.readFileString(path).pipe(
-    Effect.map((text): PolicyFile => {
-      const policy = decodeDispatchPolicy(Option.getOrUndefined(decodeJson(text)));
-      return policy ? { status: "loaded", policy } : { status: "invalid", path };
-    }),
-    Effect.catchTags({
-      PlatformError: ({ reason }) =>
-        Effect.succeed<PolicyFile>(
-          reason._tag === "NotFound"
-            ? { status: "absent", policy: undefined }
-            : { status: "invalid", path },
-        ),
-    }),
-  );
-});
-
-function routingReport(snapshot: ServerConfigSnapshot, policyFile: PolicyFile, now: number) {
+function routingReport(snapshot: ServerConfigSnapshot, state: DispatchPolicyState, now: number) {
   const input = {
     providers: snapshot.providers,
     sources: snapshot.usageLimitSources ?? [],
@@ -121,26 +101,26 @@ function routingReport(snapshot: ServerConfigSnapshot, policyFile: PolicyFile, n
       provider.status !== "disabled" &&
       provider.auth.status !== "unauthenticated",
   };
-  const reviewsOf = (author: "claude" | "codex" | "gemini", policy: DispatchPolicy | undefined) =>
+  const policy = state.kind === "Loaded" ? state.policy : undefined;
+  const reviewsOf = (author: "claude" | "codex" | "gemini") =>
     computeReviewRouting({ ...input, author, policy });
   return {
-    dispatchPolicyStatus: policyFile.status,
+    dispatchPolicyStatus: POLICY_STATUS[state.kind],
     accountRouting: computeAccountRouting(input),
-    ...(policyFile.status === "invalid"
-      ? {}
-      : {
-          reviewRouting: {
-            claude: reviewsOf("claude", policyFile.policy),
-            codex: reviewsOf("codex", policyFile.policy),
-            gemini: reviewsOf("gemini", policyFile.policy),
-          },
-        }),
+    // The server refuses every run in the other states, so no route would work.
+    ...(refusalOf(state) === undefined && {
+      reviewRouting: {
+        claude: reviewsOf("claude"),
+        codex: reviewsOf("codex"),
+        gemini: reviewsOf("gemini"),
+      },
+    }),
   };
 }
 
 function limitsReport(
   snapshot: ServerConfigSnapshot,
-  policyFile: PolicyFile,
+  policyState: DispatchPolicyState,
   now: DateTime.DateTime,
 ) {
   const presentations = new Map([
@@ -152,6 +132,8 @@ function limitsReport(
       },
     ],
   ]);
+  const notices = collectLimitNotices(presentations);
+  const refusal = refusalOf(policyState);
   return {
     readAt: DateTime.formatIso(now),
     cached: true,
@@ -184,13 +166,8 @@ function limitsReport(
         windows: account.windows.map(reportWindow),
       })),
     })),
-    ...routingReport(snapshot, policyFile, DateTime.toEpochMillis(now)),
-    notices: [
-      ...collectLimitNotices(presentations),
-      ...(policyFile.status === "invalid"
-        ? [`Review routes are left out: the dispatch policy at ${policyFile.path} is not valid.`]
-        : []),
-    ],
+    ...routingReport(snapshot, policyState, DateTime.toEpochMillis(now)),
+    notices: refusal === undefined ? notices : [...notices, refusal],
   };
 }
 
@@ -324,7 +301,7 @@ const runUsage = Effect.fn("cli.usage")(
                   });
                 return limitsReport(
                   snapshot,
-                  yield* readPolicyFile(config.stateDir),
+                  yield* inspectDispatchPolicy(config),
                   yield* DateTime.now,
                 );
               }
