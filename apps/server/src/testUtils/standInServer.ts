@@ -1,6 +1,8 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import packageJson from "../../package.json" with { type: "json" };
 import {
@@ -44,6 +46,7 @@ const ready = () => {
 const start = () => {
   if (behavior.listens === false) return void (setInterval(() => {}, 1000), ready());
   http.createServer((request, response) => {
+    if (request.url === "/stop") return response.end("{}", () => process.exit(0));
     let body = "";
     request.on("data", (chunk) => (body += chunk)).on("end", () => {
       if (request.url !== "/api/projects/mutate") return response.end("{}");
@@ -63,6 +66,34 @@ else spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
   env: { ...process.env, gh_token: "stand-in-secret" }, stdio: "ignore",
 }).on("spawn", start);
 `;
+
+/** What the `tailscale` command prints and exits with, or "missing" when it is not installed. */
+export type TailscaleAnswer =
+  | "missing"
+  | { readonly stdout?: string; readonly stderr?: string; readonly exitCode?: number };
+
+/** A Serve config whose HTTPS port 443 forwards to `port` on this computer. */
+export const tailscaleServes = (port: number): TailscaleAnswer => ({
+  stdout: JSON.stringify({
+    Web: { "box.tailnet.ts.net:443": { Handlers: { "/": { Proxy: `http://127.0.0.1:${port}` } } } },
+  }),
+});
+
+/** Runs every command for real but `tailscale`, whose answer must not depend on this computer. */
+export const withTailscale = (
+  spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
+  answer: () => TailscaleAnswer,
+) =>
+  ChildProcessSpawner.make((command) => {
+    if (command._tag !== "StandardCommand" || !/^tailscale(?:\.exe)?$/.test(command.command)) {
+      return spawner.spawn(command);
+    }
+    const said = answer();
+    if (said === "missing") return spawner.spawn(ChildProcess.make("t3-no-such-program", []));
+    const { stdout = "", stderr = "", exitCode = 0 } = said;
+    const script = `process.stdout.write(${JSON.stringify(stdout)});process.stderr.write(${JSON.stringify(stderr)});process.exitCode = ${exitCode};`;
+    return spawner.spawn(ChildProcess.make(process.execPath, ["-e", script], command.options));
+  });
 
 /** Writes a program that acts as a server and tells what it was asked to do, in a new folder. */
 export const makeStandInServer = Effect.gen(function* () {

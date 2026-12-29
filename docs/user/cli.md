@@ -66,5 +66,5 @@ See [Install T3 Code](./install.md#command-line) for installation (`curl -fsSL h
 
 - `preflight` checks the everyday server only. It does not look at any repository's Git settings, nested repositories, or submodules, so a pass does not make an untrusted repository safe to open there. Use `open` for those.
 - `open` refuses a folder with nested repositories, checked-out submodules, or Git settings that run programs.
-- The temporary server starts empty, so sign in to your agents there. Ctrl+C stops it and deletes its threads, sign-ins, and worktrees. Commit work you want to keep; commits stay in the repository.
+- The temporary server starts empty, so sign in to your agents there. Ctrl+C stops it and deletes its threads, sign-ins, and worktrees. Commit work you want to keep; commits stay in the repository. If the server stops by itself, the command keeps that data and prints the folder.
 - `open` is not a sandbox. Agents still run as you, and an agent can load settings from the repository, such as `.claude` hooks.

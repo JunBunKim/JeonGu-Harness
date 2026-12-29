@@ -378,6 +378,8 @@ interface ProcessImage {
   readonly executablePath: string;
   /** The first arguments after the program's own name, as far as they could be told apart. */
   readonly args: ReadonlyArray<string>;
+  /** The Linux AppImage it says it was started from. */
+  readonly appImagePath?: string | undefined;
 }
 
 /**
@@ -422,7 +424,13 @@ const IMAGE_READERS: Partial<
       const fileSystem = yield* FileSystem.FileSystem;
       const executablePath = yield* fileSystem.readLink(`/proc/${pid}/exe`);
       const commandLine = yield* fileSystem.readFileString(`/proc/${pid}/cmdline`);
-      return { executablePath, args: commandLine.split("\0").slice(1, -1) };
+      const environment = yield* fileSystem.readFileString(`/proc/${pid}/environ`);
+      const appImage = environment.split("\0").find((entry) => entry.startsWith("APPIMAGE="));
+      return {
+        executablePath,
+        args: commandLine.split("\0").slice(1, -1),
+        appImagePath: appImage?.slice("APPIMAGE=".length) || undefined,
+      };
     }),
     // Ticks since boot; every architecture Node runs on reports 100 a second. The boot time is
     // rounded down, so a program file written just before the start can only be refused.

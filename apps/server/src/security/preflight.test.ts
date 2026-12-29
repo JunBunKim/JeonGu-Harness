@@ -18,7 +18,10 @@ import * as ProcessRunner from "../processRunner.ts";
 import {
   makeStandInServer,
   passedReceipt,
+  tailscaleServes,
+  withTailscale,
   type StandInBehavior,
+  type TailscaleAnswer,
 } from "../testUtils/standInServer.ts";
 import { runSecurityPreflight } from "./preflight.ts";
 import { resolveProcessQualificationTarget } from "./qualify.ts";
@@ -55,7 +58,12 @@ const makeHome = Effect.gen(function* () {
   yield* writeJson(receiptPath, receipt);
   yield* writeJson(config.settingsPath, { worktreeSubmodules: "none" });
 
+  let tailscale: TailscaleAnswer = "missing";
   const preflight = runSecurityPreflight().pipe(
+    Effect.provideService(
+      ChildProcessSpawner.ChildProcessSpawner,
+      withTailscale(spawner, () => tailscale),
+    ),
     Effect.provideService(ServerConfig.ServerConfig, config),
     Effect.provide(ManagedPolicy.layerTest()),
   );
@@ -67,6 +75,9 @@ const makeHome = Effect.gen(function* () {
     receiptPath,
     writeJson,
     preflight,
+    setTailscale: (answer: TailscaleAnswer) => {
+      tailscale = answer;
+    },
     refusal: Effect.flip(preflight).pipe(Effect.map(({ message }) => message)),
     start: Effect.fnUntraced(function* (behavior: StandInBehavior = {}) {
       const port = yield* net.reserveLoopbackPort("127.0.0.1");
@@ -164,7 +175,10 @@ it.live("refuses a server without a listener, and one whose agent holds a creden
   Effect.gen(function* () {
     const { refusal, start } = yield* makeHome;
     yield* Effect.scoped(start({ listens: false }).pipe(Effect.andThen(refusal))).pipe(
-      Effect.map((message) => assert.include(message, "has no TCP listener")),
+      // `lsof` on macOS cannot tell a process without listeners from one it failed to read.
+      Effect.map((message) =>
+        assert.match(message, /has no TCP listener|has TCP listeners that could not all be read/),
+      ),
     );
     yield* Effect.scoped(start({ leaksCredential: true }).pipe(Effect.andThen(refusal))).pipe(
       Effect.map((message) => {
@@ -175,31 +189,70 @@ it.live("refuses a server without a listener, and one whose agent holds a creden
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
+it.live("refuses a server that Tailscale forwards to, or may, whatever the server recorded", () =>
+  Effect.gen(function* () {
+    const { preflight, refusal, setTailscale, start } = yield* makeHome;
+    const { pid, port } = yield* start();
+    for (const safe of [
+      "missing",
+      { stdout: "null" },
+      tailscaleServes(port === 1 ? 2 : 1),
+      { stderr: "Tailscale is stopped.", exitCode: 1 },
+    ] satisfies ReadonlyArray<TailscaleAnswer>) {
+      setTailscale(safe);
+      assert.strictEqual((yield* preflight).pid, pid, JSON.stringify(safe));
+    }
+    setTailscale(tailscaleServes(port));
+    assert.include(yield* refusal, "Tailscale Serve forwards its port 443 here");
+    for (const unclear of [
+      { stdout: "not json" },
+      { stderr: "access denied", exitCode: 1 },
+      { stderr: "something new", exitCode: 1 },
+    ]) {
+      setTailscale(unclear);
+      assert.include(yield* refusal, "Tailscale did not say", JSON.stringify(unclear));
+    }
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
 // Listening on every address for real makes Windows ask the user about its firewall.
 it.live.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
-  "refuses a listener the server did not record",
+  "checks every address the system lists, whatever the server recorded",
   () =>
     Effect.gen(function* () {
-      const { refusal, start } = yield* makeHome;
+      const { refusal, setTailscale, start } = yield* makeHome;
       const { pid, port } = yield* start();
-      const row = (address: string) => `  TCP  ${address}  0.0.0.0:0  LISTENING  ${pid}\r\n`;
-      const message = yield* refusal.pipe(
-        Effect.provideService(WindowsTcpListeners.NativeBinding, null),
-        Effect.provideService(ProcessRunner.ProcessRunner, {
-          run: ({ args }) =>
-            Effect.succeed({
-              stdout: args.includes("tcpv6") ? "" : row(`127.0.0.1:${port}`) + row("0.0.0.0:9"),
-              stderr: "",
-              code: ChildProcessSpawner.ExitCode(0),
-              timedOut: false,
-              stdoutTruncated: false,
-              stderrTruncated: false,
-              stdoutInvalidUtf8: false,
-              stderrInvalidUtf8: false,
-            }),
-        }),
+      const refusalWith = (...addresses: ReadonlyArray<string>) =>
+        refusal.pipe(
+          Effect.provideService(WindowsTcpListeners.NativeBinding, null),
+          Effect.provideService(ProcessRunner.ProcessRunner, {
+            run: ({ args }) =>
+              Effect.succeed({
+                stdout: args.includes("tcpv6")
+                  ? ""
+                  : addresses
+                      .map((address) => `  TCP  ${address}  0.0.0.0:0  LISTENING  ${pid}\r\n`)
+                      .join(""),
+                stderr: "",
+                code: ChildProcessSpawner.ExitCode(0),
+                timedOut: false,
+                stdoutTruncated: false,
+                stderrTruncated: false,
+                stdoutInvalidUtf8: false,
+                stderrInvalidUtf8: false,
+              }),
+          }),
+        );
+      assert.include(
+        yield* refusalWith(`127.0.0.1:${port}`, "0.0.0.0:9"),
+        "listening on an address other computers can reach",
       );
-      assert.include(message, "listening on an address other computers can reach");
+      // Tailscale names this address 127.0.0.1.
+      setTailscale(tailscaleServes(port));
+      assert.include(
+        yield* refusalWith(`[::ffff:127.0.0.1]:${port}`),
+        "Tailscale Serve forwards its port 443 here",
+      );
     }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 

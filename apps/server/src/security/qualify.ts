@@ -17,6 +17,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { waitForHttpReady } from "@t3tools/shared/httpReadiness";
 import * as NetService from "@t3tools/shared/Net";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
+import { normalizeFileMetadataPath } from "@t3tools/shared/path";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -73,6 +74,8 @@ const VerifiedReceipt = Schema.Struct({
   worktreeSkipVerified: Schema.Literal(true),
   serverVersion: Schema.String,
   artifactPath: Schema.String,
+  /** The Linux AppImage the artifact was in. Its mount, and so `artifactPath`, is new each launch. */
+  appImagePath: Schema.optional(Schema.String),
   artifactSha256: Schema.String,
   managedPolicyFingerprint: Schema.NullOr(Schema.String),
   lastSeenActivePolicy: Schema.NullOr(Schema.String),
@@ -213,6 +216,16 @@ export const hashQualificationArtifact = Effect.fn("qualify.hashQualificationArt
     }),
 );
 
+/** Whether a receipt is for this installation; its contents are checked by hash, not here. */
+export const isQualifiedInstallation = (
+  receipt: Pick<typeof VerifiedReceipt.Type, "artifactPath" | "appImagePath">,
+  build: { readonly artifactPath: string; readonly appImagePath?: string | undefined },
+) =>
+  receipt.appImagePath !== undefined && build.appImagePath !== undefined
+    ? receipt.appImagePath === build.appImagePath
+    : normalizeFileMetadataPath(receipt.artifactPath) ===
+      normalizeFileMetadataPath(build.artifactPath);
+
 const sameStamp = (left: ArtifactStamp, right: ArtifactStamp) =>
   left.every((value, index) => value === right[index]);
 
@@ -310,6 +323,8 @@ export type QualificationTarget =
       readonly executablePath: string;
       /** Must be the server archive in this executable's own resources folder. */
       readonly asarPath: string;
+      /** The canonical path of the Linux AppImage both are mounted from. */
+      readonly appImagePath?: string | undefined;
     }
   | {
       /** The single-file `t3`, which takes its commands directly. */
@@ -329,12 +344,25 @@ const packagedLayout = (platform: NodeJS.Platform) => ({
 const packagedTarget = Effect.fnUntraced(function* (
   executablePath: string,
   entrypoint: string | undefined,
+  appImage: string | undefined,
 ) {
+  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const { archive } = packagedLayout(yield* HostProcess.Platform);
+  const platform = yield* HostProcess.Platform;
+  const { archive } = packagedLayout(platform);
   if (!entrypoint?.endsWith(`${path.sep}${path.join(archive, SERVER_ENTRY)}`)) return undefined;
   const asarPath = path.resolve(entrypoint, "../../../..");
-  return { kind: "packaged-asar", executablePath, asarPath } satisfies QualificationTarget;
+  // One that is gone identifies nothing, which leaves the path to compare.
+  const appImagePath =
+    platform === "linux" && appImage
+      ? yield* fs.realPath(appImage).pipe(Effect.orElseSucceed(() => undefined))
+      : undefined;
+  return {
+    kind: "packaged-asar",
+    executablePath,
+    asarPath,
+    ...(appImagePath === undefined ? {} : { appImagePath }),
+  } satisfies QualificationTarget;
 });
 
 /** The build running this process. */
@@ -345,7 +373,8 @@ export const resolveCurrentQualificationTarget = Effect.fn(
   if (yield* HostProcess.IsExecutable) {
     return { kind: "standalone-binary", executablePath: command } satisfies QualificationTarget;
   }
-  const target = yield* packagedTarget(command, entrypoint);
+  const { APPIMAGE } = yield* HostProcess.Environment;
+  const target = yield* packagedTarget(command, entrypoint, APPIMAGE);
   return target ?? (yield* new QualificationUnsupportedBuildError({ entrypoint }));
 });
 
@@ -357,7 +386,12 @@ export const resolveTarget = Effect.fn("qualify.resolveTarget")(function* (
   const path = yield* Path.Path;
   const executablePath = path.resolve(target.executablePath);
   if (target.kind === "standalone-binary") {
-    return { executablePath, entryArgs: [], artifactPath: executablePath };
+    return {
+      executablePath,
+      entryArgs: [],
+      artifactPath: executablePath,
+      appImagePath: undefined,
+    };
   }
   const artifactPath = path.resolve(target.asarPath);
   const { archive, resources } = packagedLayout(yield* HostProcess.Platform);
@@ -375,18 +409,23 @@ export const resolveTarget = Effect.fn("qualify.resolveTarget")(function* (
     executablePath,
     entryArgs: [path.join(artifactPath, SERVER_ENTRY)],
     artifactPath,
+    appImagePath: target.appImagePath,
   };
 });
 
 /** The build a process runs. Anything but a packaged server's own launch counts as its executable. */
 export const resolveProcessQualificationTarget = Effect.fn(
   "qualify.resolveProcessQualificationTarget",
-)(function* (image: { readonly executablePath: string; readonly args: ReadonlyArray<string> }) {
+)(function* (image: {
+  readonly executablePath: string;
+  readonly args: ReadonlyArray<string>;
+  readonly appImagePath?: string | undefined;
+}) {
   const path = yield* Path.Path;
   // The desktop app loads its compile cache before the server.
   const preload = image.args[0] === "--require" ? image.args[1] : undefined;
   const entrypoint = image.args[preload === undefined ? 0 : 2];
-  const packaged = yield* packagedTarget(image.executablePath, entrypoint);
+  const packaged = yield* packagedTarget(image.executablePath, entrypoint, image.appImagePath);
   const trusted =
     packaged !== undefined &&
     (preload === undefined ||
@@ -413,19 +452,27 @@ const WINDOWS_ENV_KEYS =
     " ",
   );
 
-/** A new temporary folder that is removed with the scope, after anything started in it since. */
+/**
+ * A new temporary folder that is removed with the scope, after anything started in it since, unless
+ * `keep` then answers true.
+ */
 export const makeIsolatedRunDir = Effect.fn("qualify.makeIsolatedRunDir")(function* (
   prefix: string,
+  keep: () => boolean = () => false,
 ) {
   const fs = yield* FileSystem.FileSystem;
   return yield* Effect.acquireRelease(fs.makeTempDirectory({ prefix }), (directory) =>
-    // Windows can hold a stopped server's files for a moment.
-    fs.remove(directory, { recursive: true, force: true }).pipe(
-      Effect.retry({ schedule: Schedule.spaced("500 millis"), times: 10 }),
-      Effect.ignore({
-        log: "Warn",
-        message: `Could not remove ${directory}. Delete it yourself.`,
-      }),
+    Effect.suspend(() =>
+      keep()
+        ? Effect.void
+        : // Windows can hold a stopped server's files for a moment.
+          fs.remove(directory, { recursive: true, force: true }).pipe(
+            Effect.retry({ schedule: Schedule.spaced("500 millis"), times: 10 }),
+            Effect.ignore({
+              log: "Warn",
+              message: `Could not remove ${directory}. Delete it yourself.`,
+            }),
+          ),
     ),
   );
 });
@@ -778,7 +825,8 @@ export const qualifyBuild = Effect.fn("qualify.qualifyBuild")(function* (input: 
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const { artifactPath } = yield* resolveTarget(input.target);
+  const build = yield* resolveTarget(input.target);
+  const { artifactPath, appImagePath } = build;
   const activePolicy = input.activeManagedPolicyFingerprint;
   const receiptPath = input.receiptPath ?? path.join(input.stateDir, RECEIPT_FILE);
   const lockPath = `${receiptPath}.lock`;
@@ -830,16 +878,18 @@ export const qualifyBuild = Effect.fn("qualify.qualifyBuild")(function* (input: 
   if (
     !input.retest &&
     Option.isSome(prior) &&
-    sameStamp(prior.value.artifactStamp, artifactStamp) &&
     prior.value.fixtureDigest === QUALIFICATION_FIXTURE_DIGEST
   ) {
     const receipt = prior.value;
     if (!receipt.worktreeSkipVerified) {
-      if (lastAttemptMs - receipt.lastAttemptMs < RETRY_COOLDOWN_MS) {
+      if (
+        sameStamp(receipt.artifactStamp, artifactStamp) &&
+        lastAttemptMs - receipt.lastAttemptMs < RETRY_COOLDOWN_MS
+      ) {
         return yield* new QualificationCooldownError({ lastAttemptMs: receipt.lastAttemptMs });
       }
     } else if (
-      receipt.artifactPath === artifactPath &&
+      isQualifiedInstallation(receipt, build) &&
       receipt.artifactSha256 === artifactSha256 &&
       (activePolicy === undefined || activePolicy === receipt.lastSeenActivePolicy)
     ) {
@@ -874,6 +924,7 @@ export const qualifyBuild = Effect.fn("qualify.qualifyBuild")(function* (input: 
     worktreeSkipVerified: true as const,
     serverVersion: result.runtime.serverVersion,
     artifactPath,
+    ...(appImagePath === undefined ? {} : { appImagePath }),
     artifactSha256,
     managedPolicyFingerprint: result.runtime.managedPolicyFingerprint,
     lastSeenActivePolicy: activePolicy ?? null,

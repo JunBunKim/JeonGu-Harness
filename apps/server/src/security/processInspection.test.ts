@@ -499,6 +499,30 @@ describe("scanProcessTreeForbiddenEnv", () => {
   );
 });
 
+it.effect("reads what a Linux process runs, from which AppImage and since when", () =>
+  Effect.gen(function* () {
+    const files = {
+      "/proc/stat": "cpu 1 2\nbtime 1700000000\n",
+      "/proc/7/stat": `7 (a) b) S 1 ${"0 ".repeat(15)}1 0 250 0\n`,
+      "/proc/7/cmdline":
+        "jeongu\0/tmp/.mount_b/resources/app.asar/apps/server/dist/bin.mjs\0serve\0",
+      "/proc/7/environ": "MY_APPIMAGE=/wrong\0APPIMAGE=/home/ada/JeonGu.AppImage\0PATH=/bin\0",
+    };
+    const fds = { "7": "", exe: "/tmp/.mount_b/jeongu" };
+    const read = ProcessInspection.readProcessImage(7);
+    expect(yield* read.pipe(Effect.provide(host("linux", { files, fds })))).toEqual({
+      executablePath: "/tmp/.mount_b/jeongu",
+      args: ["/tmp/.mount_b/resources/app.asar/apps/server/dist/bin.mjs", "serve"],
+      appImagePath: "/home/ada/JeonGu.AppImage",
+      createTimeMs: 1_700_000_002_500,
+    });
+    const { "/proc/7/environ": _, ...unreadable } = files;
+    expect(
+      yield* reasonOf(read).pipe(Effect.provide(host("linux", { files: unreadable, fds }))),
+    ).toBe("image-unreadable");
+  }),
+);
+
 it.live.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
   "inspects real Windows sockets and processes",
   () =>

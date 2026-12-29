@@ -10,6 +10,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestConsole from "effect/testing/TestConsole";
@@ -22,7 +23,10 @@ import { isProcessAlive } from "../serverRuntimeState.ts";
 import {
   makeStandInServer,
   passedReceipt,
+  tailscaleServes,
+  withTailscale,
   type StandInBehavior,
+  type TailscaleAnswer,
 } from "../testUtils/standInServer.ts";
 import { openUntrustedRepo } from "./openUntrusted.ts";
 
@@ -36,6 +40,14 @@ const layer = Layer.mergeAll(
 );
 
 const SECRET = "stand-in-secret";
+
+interface OpenOptions {
+  readonly launchBrowser?: (url: string) => Effect.Effect<void>;
+  readonly standalone?: boolean;
+  readonly tailscale?: (port: number) => TailscaleAnswer;
+  /** Runs once the server's process exists. */
+  readonly onStart?: Effect.Effect<void>;
+}
 
 /** Node stands in for a qualified `t3`: each server it is asked to start runs the stand-in. */
 const makeFixture = Effect.gen(function* () {
@@ -55,19 +67,32 @@ const makeFixture = Effect.gen(function* () {
   const receipt = yield* passedReceipt(program);
   yield* fs.writeFileString(receiptPath, JSON.stringify(receipt));
   const standIn = yield* makeStandInServer;
-  const servers: Array<{ pid: number; env: Record<string, unknown>; home: string }> = [];
+  const servers: Array<{
+    pid: number;
+    port: number;
+    env: Record<string, unknown>;
+    home: string;
+  }> = [];
 
   const open = (
     behavior: StandInBehavior = {},
-    { launchBrowser = (_url: string): Effect.Effect<void> => Effect.void, standalone = true } = {},
+    {
+      launchBrowser = () => Effect.void,
+      standalone = true,
+      tailscale = () => "missing",
+      onStart = Effect.void,
+    }: OpenOptions = {},
   ) =>
     openUntrustedRepo({ rawRepoPath: repo, openBrowser: true }).pipe(
       Effect.provideService(
         ChildProcessSpawner.ChildProcessSpawner,
         ChildProcessSpawner.make((command) => {
-          if (command._tag !== "StandardCommand" || command.args[0] !== "serve") {
-            return spawner.spawn(command);
+          if (command._tag !== "StandardCommand" || !command.args.includes("--untrusted")) {
+            return withTailscale(spawner, () => tailscale(servers.at(-1)?.port ?? 0)).spawn(
+              command,
+            );
           }
+          const port = Number(command.args[command.args.indexOf("--port") + 1]);
           const { env = {}, cwd = "" } = command.options;
           return spawner
             .spawn(
@@ -79,8 +104,9 @@ const makeFixture = Effect.gen(function* () {
             )
             .pipe(
               Effect.tap(({ pid }) =>
-                Effect.sync(() => servers.push({ pid, env, home: path.dirname(cwd) })),
+                Effect.sync(() => servers.push({ pid, port, env, home: path.dirname(cwd) })),
               ),
+              Effect.tap(() => onStart),
             );
         }),
       ),
@@ -105,8 +131,8 @@ const makeFixture = Effect.gen(function* () {
       ),
     );
   /** Why `open` refused, having shown no link and left no server or home behind. */
-  const refusal = Effect.fnUntraced(function* (behavior?: StandInBehavior) {
-    const { message } = yield* Effect.flip(open(behavior));
+  const refusal = Effect.fnUntraced(function* (behavior?: StandInBehavior, options?: OpenOptions) {
+    const { message } = yield* Effect.flip(open(behavior, options));
     assert.isNull(yield* standIn.registered, message);
     assert.notInclude((yield* TestConsole.logLines).join("\n"), "token=", message);
     for (const { pid, home } of servers) {
@@ -143,21 +169,72 @@ it.live("opens one repository in a clean server, then removes it all when stoppe
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
+it.live("keeps an opened server's unsaved work only when the server stops by itself", () =>
+  Effect.gen(function* () {
+    const { fs, path, servers, open } = yield* makeFixture;
+    const http = yield* HttpClient.HttpClient;
+    yield* open({}, { launchBrowser: (url) => http.get(`${url}/stop`).pipe(Effect.ignore) });
+    assert.lengthOf(servers, 1);
+    assert.isFalse(yield* fs.exists(servers[0]!.home));
+
+    const unsaved = () => path.join(servers[1]!.home, "t3-home", "worktrees", "unsaved.txt");
+    yield* Effect.addFinalizer(() =>
+      Effect.ignore(fs.remove(servers[1]!.home, { recursive: true })),
+    );
+    const { message } = yield* Effect.flip(
+      open(
+        {},
+        {
+          launchBrowser: () =>
+            fs
+              .makeDirectory(path.dirname(unsaved()), { recursive: true })
+              .pipe(
+                Effect.andThen(fs.writeFileString(unsaved(), "work")),
+                Effect.andThen(Effect.sync(() => process.kill(servers[1]!.pid, "SIGKILL"))),
+                Effect.orDie,
+              ),
+        },
+      ),
+    );
+    assert.include(message, "stopped by itself");
+    assert.include(message, servers[1]!.home);
+    assert.strictEqual(yield* fs.readFileString(unsaved()), "work");
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
 it.live("stops a server that fails its checks before it gets the repository or a link", () =>
   Effect.gen(function* () {
-    const { servers, refusal } = yield* makeFixture;
-    const cases: ReadonlyArray<readonly [StandInBehavior, string]> = [
+    const { fs, receipt, receiptPath, servers, refusal } = yield* makeFixture;
+    const cases: ReadonlyArray<readonly [StandInBehavior, string | RegExp, OpenOptions?]> = [
       [{ exitCode: 78 }, "exit code 78"],
       [{ record: { untrustedMode: false } }, "did not start as the untrusted session"],
       [{ record: { pid: process.pid } }, "did not start as the untrusted session"],
       [{ record: { boundHost: "0.0.0.0" } }, "it listens on 0.0.0.0"],
       [{ record: { tailscaleServeEnabled: true } }, "Tailscale Serve is on"],
       [{ record: { serverVersion: "0.0.1" } }, "server version"],
-      [{ listens: false }, "has no TCP listener"],
+      // `lsof` on macOS cannot tell a process without listeners from one it failed to read.
+      [{ listens: false }, /has no TCP listener|has TCP listeners that could not all be read/],
       [{ leaksCredential: true }, "forbidden environment variable"],
+      [{}, "Tailscale Serve forwards its port 443 here", { tailscale: tailscaleServes }],
+      [{}, "Tailscale did not say", { tailscale: () => ({ exitCode: 1 }) }],
+      [
+        {},
+        "No passed build qualification",
+        {
+          // What `t3 security qualify --retest` writes when it begins.
+          onStart: fs
+            .writeFileString(
+              receiptPath,
+              JSON.stringify({ ...receipt, worktreeSkipVerified: false }),
+            )
+            .pipe(Effect.orDie),
+        },
+      ],
     ];
-    for (const [behavior, reason] of cases) {
-      assert.include(yield* refusal(behavior), reason, JSON.stringify(behavior));
+    for (const [behavior, reason, options] of cases) {
+      const message = yield* refusal(behavior, options);
+      if (typeof reason === "string") assert.include(message, reason);
+      else assert.match(message, reason);
     }
     assert.lengthOf(servers, cases.length);
   }).pipe(Effect.scoped, Effect.provide(layer)),

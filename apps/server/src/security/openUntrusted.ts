@@ -72,7 +72,8 @@ const registerRepository = Effect.fn("openUntrusted.registerRepository")(
 /**
  * Opens one repository in a server of its own, and returns once that server stops. Nothing starts
  * before the repository and this build pass, and the repository is added and the link printed only
- * after the running server passes too. Leaving the scope stops the server and removes its home.
+ * after the running server passes too. Leaving the scope stops the server and removes its home,
+ * which is kept only when an opened server stops by itself and may hold unsaved work.
  */
 export const openUntrustedRepo = Effect.fn("openUntrusted.open")(function* (input: {
   readonly rawRepoPath: string;
@@ -85,7 +86,8 @@ export const openUntrustedRepo = Effect.fn("openUntrusted.open")(function* (inpu
   const everyday = yield* ServerConfig.ServerConfig;
   const hostEnv = yield* HostProcess.Environment;
 
-  const runDir = yield* fs.realPath(yield* makeIsolatedRunDir("t3-untrusted-"));
+  let holdsWork = false;
+  const runDir = yield* fs.realPath(yield* makeIsolatedRunDir("t3-untrusted-", () => holdsWork));
   const audit = yield* auditUntrustedRepo({
     rawRepoPath: input.rawRepoPath,
     rawPath: hostEnv.PATH ?? hostEnv.Path ?? hostEnv.path ?? "",
@@ -93,13 +95,13 @@ export const openUntrustedRepo = Effect.fn("openUntrusted.open")(function* (inpu
   });
 
   const target = yield* resolveCurrentQualificationTarget();
-  const { executablePath, entryArgs, artifactPath } = yield* resolveTarget(target);
+  const build = yield* resolveTarget(target);
   const receipt = yield* readQualificationReceipt(everyday.stateDir);
-  yield* requireQualifiedArtifact(artifactPath, receipt);
+  yield* requireQualifiedArtifact(build, receipt);
   const policy = yield* ManagedPolicy.loadedPolicy(yield* ManagedPolicy.ManagedPolicy);
   yield* verifyQualificationReceipt({
     receipt,
-    artifactPath,
+    artifactPath: build.artifactPath,
     runtime: {
       serverVersion: packageJson.version,
       managedPolicyFingerprint: policy?.fingerprint ?? null,
@@ -112,9 +114,9 @@ export const openUntrustedRepo = Effect.fn("openUntrusted.open")(function* (inpu
   yield* Console.log("The repository passed its checks. Starting an isolated server for it.");
   const server = yield* spawner.spawn(
     ChildProcess.make(
-      executablePath,
+      build.executablePath,
       [
-        ...entryArgs,
+        ...build.entryArgs,
         "serve",
         "--no-browser",
         "--host",
@@ -131,6 +133,7 @@ export const openUntrustedRepo = Effect.fn("openUntrusted.open")(function* (inpu
         env: {
           ...env,
           ...(target.kind === "packaged-asar" ? { ELECTRON_RUN_AS_NODE: "1" } : undefined),
+          ...(build.appImagePath === undefined ? undefined : { APPIMAGE: build.appImagePath }),
           ...audit.gitEnv,
           ...HostProcess.UNTRUSTED_FORCED_ENVIRONMENT,
           PATH: audit.path,
@@ -159,7 +162,9 @@ export const openUntrustedRepo = Effect.fn("openUntrusted.open")(function* (inpu
       detail: "The isolated server did not start as the untrusted session it was asked for.",
     });
   }
-  const { serverVersion } = yield* verifyRunningServer(runtime, receipt).pipe(
+  // Read again: `t3 security qualify --retest` may have withdrawn the receipt since.
+  const { serverVersion } = yield* readQualificationReceipt(everyday.stateDir).pipe(
+    Effect.flatMap((current) => verifyRunningServer(runtime, current)),
     // A new server runs short commands to find its agents, which can outlast the scan's passes.
     Effect.retry({
       while: (error) => error._tag === "ProcessInspectionError" && error.reason === "tree-changing",
@@ -194,11 +199,13 @@ export const openUntrustedRepo = Effect.fn("openUntrusted.open")(function* (inpu
     yield* launcher.launchBrowser(origin).pipe(Effect.ignore);
   }
 
-  const exitCode = yield* server.exitCode;
+  // A server that a signal killed has no exit code.
+  const exitCode = yield* server.exitCode.pipe(Effect.orElseSucceed(() => "none"));
   // 130 is Ctrl+C, which a terminal sends to the server too.
   if (exitCode !== 0 && exitCode !== 130) {
+    holdsWork = true;
     return yield* new SecurityCheckError({
-      detail: `The isolated server stopped by itself (exit code ${exitCode}).`,
+      detail: `The isolated server stopped by itself (exit code ${exitCode}). Its threads and worktrees are kept in ${runDir}. Copy out what you need, then delete that folder: it also holds the sign-ins.`,
     });
   }
 }, Effect.scoped);

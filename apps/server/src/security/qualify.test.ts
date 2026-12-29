@@ -11,6 +11,7 @@ import * as Path from "effect/Path";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as TestClock from "effect/testing/TestClock";
 
+import { requireQualifiedArtifact } from "./preflight.ts";
 import {
   hashQualificationArtifact,
   parseGitTrace2Commands,
@@ -18,6 +19,7 @@ import {
   QUALIFICATION_FIXTURE_DIGEST,
   readArtifactStamp,
   resolveCurrentQualificationTarget,
+  resolveProcessQualificationTarget,
   runWorktreeQualificationFixture,
   verifyQualificationReceipt,
   type QualificationFixtureResult,
@@ -224,6 +226,57 @@ it.layer(layer)("qualifyBuild", (it) => {
         const { receipt } = yield* build.qualify({ target });
         assert.strictEqual(receipt.artifactPath, installed.asarPath);
       }).pipe(Effect.provideService(HostProcess.Platform, platform)),
+  );
+
+  it.effect("knows an AppImage by its file, since each launch mounts it somewhere new", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const build = yield* setup();
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "t3-mounts-" }));
+      const [appImage, otherImage] = [path.join(root, "a.AppImage"), path.join(root, "b.AppImage")];
+      yield* Effect.forEach([appImage, otherImage], (file) => fs.writeFileString(file, ""));
+      const mount = Effect.fnUntraced(function* (name: string) {
+        const executablePath = path.join(root, name, "jeongu");
+        const asarPath = path.join(root, name, "resources", "app.asar");
+        yield* fs.makeDirectory(path.dirname(asarPath), { recursive: true });
+        yield* fs.writeFileString(executablePath, "");
+        yield* fs.writeFileString(asarPath, "tested build");
+        return { executablePath, asarPath, entry: path.join(asarPath, "apps/server/dist/bin.mjs") };
+      });
+      const [first, second] = [yield* mount(".mount_a"), yield* mount(".mount_b")];
+      const qualify = (at: typeof first, appImagePath: string) =>
+        resolveCurrentQualificationTarget().pipe(
+          Effect.provideService(HostProcess.IsExecutable, false),
+          Effect.provideService(HostProcess.ExecutablePath, at.executablePath),
+          Effect.provideService(HostProcess.Arguments, [at.executablePath, at.entry]),
+          Effect.provideService(HostProcess.Environment, { APPIMAGE: appImagePath }),
+          Effect.flatMap((target) => build.qualify({ target })),
+        );
+      const { receipt } = yield* qualify(first, appImage);
+      assert.strictEqual(receipt.appImagePath, appImage);
+      assert.strictEqual((yield* qualify(second, appImage)).status, "already-qualified");
+
+      const running = (appImagePath: string | undefined) =>
+        Effect.gen(function* () {
+          const { executablePath, entry } = second;
+          const image = { executablePath, args: [entry, "serve"], appImagePath };
+          const { artifactPath, ...found } = yield* resolveProcessQualificationTarget(image);
+          yield* requireQualifiedArtifact({ artifactPath, ...found }, receipt);
+          assert.strictEqual(artifactPath, second.asarPath);
+          const { serverVersion, managedPolicyFingerprint } = receipt;
+          const runtime = { serverVersion, managedPolicyFingerprint };
+          yield* verifyQualificationReceipt({ receipt, artifactPath, runtime });
+        });
+      yield* running(appImage);
+      for (const unknown of [otherImage, undefined, path.join(root, "gone.AppImage")]) {
+        assert.include((yield* Effect.flip(running(unknown))).message, "The qualified build is");
+      }
+      yield* fs.writeFileString(second.asarPath, "tamper build");
+      assert.include((yield* Effect.flip(running(appImage))).message, "qualification: artifact.");
+      yield* Effect.flip(qualify(second, appImage));
+      assert.strictEqual(build.fixtureRuns(), 2);
+    }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
 
   it.effect("names a standalone binary and refuses a build spread over several files", () =>
