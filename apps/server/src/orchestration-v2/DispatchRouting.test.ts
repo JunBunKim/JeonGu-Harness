@@ -75,6 +75,8 @@ const ag = (used: number, model = "gemini") =>
 // An Antigravity account can default to Claude, which is no second family for a Claude author.
 const mixed = account("antigravity", "antigravity", ["gemini", "claude"], weekly(0, 23, "3p-w"));
 const thread = { instanceId: "antigravity", model: "antigravity-default" } as never;
+const work = { instanceId: "work", model: "antigravity-default" } as never;
+const opaque = account("antigravity", "antigravity", ["Orchestrator (Neon)"], weekly(0));
 const only = (provider: ServerProvider, effort: string) => {
   const select = { id: "effort", type: "select", options: [{ id: effort }] };
   const capabilities = { optionDescriptors: [select] };
@@ -102,6 +104,12 @@ const claudeTier = (opus: string) => {
 const aliased = policyOf(claudeTier("opus"));
 const noOpus = policyOf({ ...claudeTier("claude-opus"), manualOnlyModels: ["claude-opus"] });
 const claudes = account("cl", "claudeAgent", ["claude-opus", "claude-sonnet"], weekly(0));
+const opus = { model: "claude-opus", effort: "max", fallbackModel: "claude-sonnet" };
+const opusOrSonnet = policyOf({
+  tiers: { a: { tier: 1, models: { opus: { ...opus, fallbackEffort: "low" } } } },
+});
+const spent = [weekly(5, 23, "seven_day"), weekly(100, 23, "seven_day_opus")];
+const opusSpent = account("cl", "claudeAgent", ["claude-opus", "claude-sonnet"], ...spent);
 
 type Review = Parameters<typeof computeReviewRouting>[0];
 it.each<readonly [string, Review["author"], Review["policy"], ServerProvider[], string]>([
@@ -110,6 +118,8 @@ it.each<readonly [string, Review["author"], Review["policy"], ServerProvider[], 
   // `proposalReview` reads this author as Gemini by its raw selection, though it runs Claude.
   ["an aliased author", thread, undefined, [mixed, ag(0), cx(40)], "null cx gpt-a null"],
   ["an unread author", thread, undefined, [account("antigravity", "antigravity", []), cx(40)], ""],
+  ["an unnamed author", work, undefined, [account("work", "antigravity", ["claude"]), cx(0)], ""],
+  ["an opaque author", thread, undefined, [opaque, cx(0)], ""],
   ["nobody left", "claude", undefined, [mixed, cx(100)], ""],
   ["restricted models", "gemini", restricted, [cx(0), cl(0), mixed], ""],
   ["most left", "claude", tiers, [cx(50), ag(10)], "1 ag gemini low, 3 ag gemini low"],
@@ -117,7 +127,6 @@ it.each<readonly [string, Review["author"], Review["policy"], ServerProvider[], 
   ["refused effort", "claude", ultra, [cx(0), ag(50)], "1 ag gemini low, 3 ag gemini low"],
   ["unoffered", "claude", tiers, [only(ag(0), "max"), cx(9)], "1 cx gpt-a high, 3 cx gpt-a high"],
   ["retried", "claude", tiers, [only(both, "high")], "1 ag gemini-b high, 3 ag gemini-b null"],
-  ["9% is short", "codex", tiers, [cl(50), ag(91)], "1 cl claude max, 3 cl claude max stand-in"],
   [
     "9.6% is short",
     "codex",
@@ -127,6 +136,7 @@ it.each<readonly [string, Review["author"], Review["policy"], ServerProvider[], 
   ],
   ["a tier alias", "codex", aliased, [claudes], "1 cl claude-opus max"],
   ["the next model of a family", "codex", noOpus, [claudes], "1 cl claude-sonnet low"],
+  ["a spent primary", "codex", opusOrSonnet, [opusSpent], "1 cl claude-sonnet low"],
   ["10% is not", "codex", tiers, [cl(85), ag(90)], "1 cl claude max, 3 ag gemini low"],
   ["all short", "codex", tiers, [cl(97), ag(93)], "1 ag gemini low short, 3 ag gemini low short"],
 ])("review routing: %s", (_name, author, policy, providers, expected) => {

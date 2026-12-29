@@ -118,16 +118,17 @@ export function computeReviewRouting(
   const familiesOf = ({ instanceId, model }: Exclude<typeof author, string>) => {
     const provider = input.providers.find((candidate) => candidate.instanceId === instanceId);
     const slug = U.findCatalogModel(provider?.models ?? [], model)?.slug ?? model;
-    // Antigravity's default can be any family, so an unresolved one has no known reviewer.
-    if (slug === ANTIGRAVITY_DEFAULT_MODEL) return [null];
-    return [familyOf(provider?.driver, instanceId, slug), familyOf(null, instanceId, model)];
+    // Antigravity serves several families, so only the model can tell which one runs.
+    const mixed = provider?.driver === "antigravity" || model === ANTIGRAVITY_DEFAULT_MODEL;
+    const resolved = mixed ? modelFamily(slug) : familyOf(provider?.driver, instanceId, slug);
+    return [resolved, familyOf(null, instanceId, model)];
   };
-  const [resolved, ...raw] = typeof author === "string" ? [author] : familiesOf(author);
-  if (!resolved) return [];
-  const authorFamilies = new Set([resolved, ...raw]);
+  const authorFamilies = new Set(typeof author === "string" ? [author] : familiesOf(author));
+  // `proposalReview` refuses every reviewer when it cannot tell the author's family.
+  if (authorFamilies.has(null)) return [];
   const providers = input.providers.filter(input.canDispatch);
 
-  /** The first of `choices` that dispatch accepts on the instance, unless its quota is out. */
+  /** The first of `choices` that dispatch accepts on the instance and that has quota left. */
   const candidate = (
     provider: ServerProvider,
     choices: ReadonlyArray<readonly [model: string | undefined, effort: string | null]>,
@@ -147,7 +148,7 @@ export function computeReviewRouting(
       if (DispatchPolicy.checkTurnStartModelPolicy(check) !== undefined) continue;
       if (!acceptsEffort(row, found, effort)) continue;
       const quota = summarizeProviderQuota(provider, input.sources, input.now, model);
-      if (quota.state === "out") return [];
+      if (quota.state === "out") continue;
       const healthy = quota.state === "full" || quota.state === "tight";
       const short = !healthy || (quota.remainingPercent ?? 100) < 10;
       return [{ ...route, family, providerInstanceId, model, effort, short, ...quota }];
