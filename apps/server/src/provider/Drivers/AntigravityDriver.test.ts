@@ -595,11 +595,12 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       yield* save(other);
       const blockedTurn = yield* runTurn(1);
       expect(String(blockedTurn)).toMatch(/could not confirm the Documents work folder/);
+      expect(yield* agents()[1]!.handle.isRunning).toBe(false);
       expect(yield* prompts).toBe(0);
 
       yield* save(live);
       yield* runTurn(2);
-      expect(agents()).toHaveLength(2);
+      expect(agents()).toHaveLength(3);
       expect(yield* prompts).toBe(1);
     }),
   );

@@ -6,6 +6,7 @@ import * as Fiber from "effect/Fiber";
 import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
 import * as References from "effect/References";
+import * as Scheduler from "effect/Scheduler";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stdio from "effect/Stdio";
@@ -814,28 +815,26 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
         detail: "Blocked before dispatch.",
         cause: undefined,
       });
-      const burnOps = (count: number) =>
-        Effect.gen(function* () {
-          for (let i = 0; i < count; i += 1) {
-            yield* Effect.sync(() => {});
-          }
-        });
-      // Sweep across Effect's default 2048-op cooperative scheduler yield boundary, both with and
-      // without interrupting the prompt fiber after revocation.
+      // Force cooperative yields on every Effect op boundary after raw logging, so any
+      // split between confirmation, queue insertion, and dispatch ack is interleaved.
       let sawPrompt = 0;
       let sawRejected = 0;
       for (const interruptPrompt of [false, true]) {
-        for (let ops = 1990; ops <= 2060; ops += 1) {
+        for (let yields = 0; yields <= 12; yields += 1) {
           const result = yield* Effect.scoped(
             Effect.gen(function* () {
               const { stdio, output } = yield* makeInMemoryStdio();
+              const rawLogged = yield* Deferred.make<void>();
               let allowed = true;
               const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
                 stdio,
                 terminationError: Effect.never,
                 serverRequestMethods: new Set(),
                 logOutgoing: true,
-                logger: (event) => (event.stage === "raw" ? burnOps(ops) : Effect.void),
+                logger: (event) =>
+                  event.stage === "raw"
+                    ? Deferred.succeed(rawLogged, undefined).pipe(Effect.asVoid)
+                    : Effect.void,
                 beforeOutgoingRequest: (method) =>
                   method === "session/prompt" && !allowed ? blocked : undefined,
               });
@@ -844,22 +843,23 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
                 .request("session/prompt", { sessionId: "s1", prompt: [] })
                 .pipe(
                   Effect.provideService(AcpProtocol.AcpOutgoingQueued, dispatched),
-                  Effect.forkChild({ startImmediately: true }),
+                  Effect.provideService(Scheduler.MaxOpsBeforeYield, 1),
+                  Effect.forkChild,
                 );
               const revoker = yield* Effect.gen(function* () {
+                yield* Deferred.await(rawLogged);
+                for (let i = 0; i < yields; i += 1) yield* Effect.yieldNow;
                 allowed = false;
                 yield* transport.notify("session/cancel", { sessionId: "s1" });
                 if (interruptPrompt) yield* Fiber.interrupt(prompt);
-              }).pipe(Effect.forkChild({ startImmediately: true }));
+              }).pipe(Effect.forkChild);
               yield* Fiber.await(revoker);
               if (interruptPrompt) {
                 yield* Fiber.await(prompt);
               } else {
-                // Without interrupting, let the prompt either fail or enqueue, then clean up.
-                yield* Effect.yieldNow;
+                for (let i = 0; i < 16; i += 1) yield* Effect.yieldNow;
                 yield* Fiber.interrupt(prompt);
               }
-              // A trailing fence flushes every earlier outgoing frame in FIFO order.
               yield* transport.notify("_test/fence", {});
               const methods: Array<string> = [];
               while (true) {
@@ -876,11 +876,15 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
           assert.isAtLeast(cancelIndex, 0);
           if (promptIndex !== -1) {
             sawPrompt += 1;
-            assert.isTrue(result.acked, `lost dispatch ack at offset=${ops}`);
-            assert.isBelow(promptIndex, cancelIndex, `stale prompt after cancel at offset=${ops}`);
+            assert.isTrue(result.acked, `lost dispatch ack at yields=${yields}`);
+            assert.isBelow(
+              promptIndex,
+              cancelIndex,
+              `stale prompt after cancel at yields=${yields}`,
+            );
           } else {
             sawRejected += 1;
-            assert.isFalse(result.acked, `false dispatch ack without frame at offset=${ops}`);
+            assert.isFalse(result.acked, `false dispatch ack without frame at yields=${yields}`);
           }
         }
       }

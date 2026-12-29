@@ -599,6 +599,13 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     Effect.forkIn(runtimeScope),
   );
 
+  const dispatchRefusals = new WeakSet<EffectAcpErrors.AcpError>();
+  const checkBeforeDispatch = (): EffectAcpErrors.AcpError | undefined => {
+    const refused = options.beforeDispatch?.();
+    if (refused !== undefined) dispatchRefusals.add(refused);
+    return refused;
+  };
+
   const acpContext = yield* Layer.build(
     EffectAcpClient.layerChildProcess(child, {
       ...(options.transformStdout ? { transformStdout: options.transformStdout } : {}),
@@ -627,7 +634,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         ? {}
         : {
             beforeOutgoingRequest: (method: string) =>
-              GATED_DISPATCH_METHODS.has(method) ? options.beforeDispatch?.() : undefined,
+              GATED_DISPATCH_METHODS.has(method) ? checkBeforeDispatch() : undefined,
           }),
       ...(options.onUndecodableNotification
         ? { onUndecodableNotification: options.onUndecodableNotification }
@@ -1562,7 +1569,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             promptDispatchSemaphore.withPermit(
               Effect.gen(function* () {
                 const started = yield* getStartedState;
-                const refused = options.beforeDispatch?.();
+                const refused = checkBeforeDispatch();
                 if (refused !== undefined) return yield* refused;
                 const requestPayload = {
                   sessionId: started.sessionId,
@@ -1650,6 +1657,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             outcome._tag === "Settled"
               ? Effect.succeed(outcome.response)
               : joinPrompt(outcome.fiber),
+          ),
+          // Explicitly retire the runtime on a dispatch refusal so any held prompt or
+          // background work terminates before callers treat this error as a dead runtime.
+          Effect.tapError((error) =>
+            dispatchRefusals.has(error) ? retireRuntime(error) : Effect.void,
           ),
         ),
     // Cancel holds the dispatch permit so a replacement prompt cannot reach the agent ahead of

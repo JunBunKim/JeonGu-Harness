@@ -389,7 +389,7 @@ export function makeAntigravityAcpAdapterFlavor(
                 Fiber.await(sending),
               );
               startupActivity = undefined;
-              startupDone = true;
+              if (yield* Deferred.isDone(dispatched)) startupDone = true;
               return sending;
             }),
           );

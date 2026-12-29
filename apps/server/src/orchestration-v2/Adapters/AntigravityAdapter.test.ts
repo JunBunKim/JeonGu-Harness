@@ -1072,6 +1072,7 @@ describe("AntigravityAdapter profile MCP wait", () => {
         ) =>
           Effect.gen(function* () {
             const text = payload.prompt[0]?.text ?? "";
+            if (text === "refused") return yield* acpTransportError("Blocked before dispatch.");
             if (text === "A") {
               yield* Deferred.succeed(firstArrived, undefined);
               // TestClock.adjust waits for everything this wake sets off, B included.
@@ -1102,6 +1103,9 @@ describe("AntigravityAdapter profile MCP wait", () => {
         mcpServers: [],
       } as unknown as Parameters<typeof flavor.makeRuntime>[0]);
       yield* runtime.handleSessionUpdate(() => Effect.void);
+
+      // A prompt refused before dispatch must not consume startup ordering protection.
+      yield* runtime.prompt({ prompt: [{ type: "text", text: "refused" }] }).pipe(Effect.flip);
 
       const first = yield* Effect.forkChild(
         runtime.prompt({ prompt: [{ type: "text", text: "A" }] }),
