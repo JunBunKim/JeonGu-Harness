@@ -29,6 +29,12 @@ export const NativeBinding = Context.Reference<Pick<
   },
 });
 
+export interface MacProcessArguments {
+  readonly argumentCount: number;
+  /** The executable path, the arguments, then the environment. */
+  readonly text: string;
+}
+
 /**
  * Each process's NUL-separated arguments and launch environment, as `ps -E` reads them. Setting
  * Node's `process.title` pads the arguments with NULs, where `ps` stops before the environment.
@@ -37,7 +43,7 @@ export const NativeBinding = Context.Reference<Pick<
 export const readMacProcessArguments = Effect.fn("process.readMacProcessArguments")(function* (
   pids: ReadonlyArray<number>,
 ) {
-  const processes = new Map<number, string>();
+  const processes = new Map<number, MacProcessArguments>();
   if (pids.length === 0) return processes;
   const binding = yield* NativeBinding;
   if (binding === null) return processes;
@@ -68,7 +74,10 @@ export const readMacProcessArguments = Effect.fn("process.readMacProcessArgument
         });
         // The buffer starts with the 32-bit argument count.
         if (result === 0) {
-          processes.set(pid, output.toString("utf8", 4, Number(size.readBigUInt64LE())));
+          processes.set(pid, {
+            argumentCount: output.readInt32LE(0),
+            text: output.toString("utf8", 4, Number(size.readBigUInt64LE())),
+          });
         }
       }
     } catch {

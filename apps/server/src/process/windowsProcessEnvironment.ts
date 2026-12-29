@@ -16,6 +16,7 @@ const PROCESS_QUERY_INFORMATION_VM_READ = 0x0410;
 const PROCESS_BASIC_INFORMATION_BYTES = 48;
 const PROCESS_PARAMETERS_BYTES = 0x3f8;
 const MAX_ENV_BYTES = 0x400000;
+const ERROR_INVALID_PARAMETER = 87;
 
 // A single-executable server resolves packages on disk only through `require`.
 const requireForFfi = NodeModule.createRequire(import.meta.url);
@@ -25,6 +26,22 @@ export interface WindowsProcessEnvironment {
   /** The variable's value, or null when the process does not have it. */
   readonly value: string | null;
   readonly commandLine: string;
+}
+
+type UnreadProcess =
+  | { readonly status: "missing" }
+  | { readonly status: "unreadable"; readonly reason: string };
+
+/** Every variable name in one process's environment, or why there is no such list. */
+export type ProcessEnvironmentNames =
+  | { readonly status: "ok"; readonly names: ReadonlySet<string> }
+  | UnreadProcess;
+
+interface NativeProcess {
+  readonly status: "ok";
+  readonly parentPid: number;
+  readonly commandLine: string;
+  readonly variables: ReadonlyArray<string>;
 }
 
 /** Lazily loads `ffi-rs` and opens kernel32/ntdll on first use; returns null if unavailable. */
@@ -45,11 +62,10 @@ export const NativeBinding = Context.Reference<typeof import("ffi-rs") | null>(
 );
 
 /** Reads `pids` directly from each 64-bit process PEB via FFI; returns null if FFI cannot run. */
-export const readNativeWindowsProcessEnvironments = (
+const readNativeProcesses = (
   loaded: typeof import("ffi-rs"),
   pids: ReadonlyArray<number>,
-  variable: string,
-): ReadonlyMap<number, WindowsProcessEnvironment> | null => {
+): ReadonlyMap<number, NativeProcess | UnreadProcess> | null => {
   try {
     const { DataType, load } = loaded;
     const infoBuf = Buffer.alloc(PROCESS_BASIC_INFORMATION_BYTES);
@@ -57,7 +73,6 @@ export const readNativeWindowsProcessEnvironments = (
     const pebBuf = Buffer.alloc(8);
     const paramsBuf = Buffer.alloc(PROCESS_PARAMETERS_BYTES);
     const readOut = Buffer.alloc(8);
-    const prefix = `${variable.toLowerCase()}=`;
 
     const readInto = (handle: bigint, address: bigint, target: Buffer): boolean => {
       if (address === 0n || target.length === 0) return false;
@@ -78,17 +93,28 @@ export const readNativeWindowsProcessEnvironments = (
       return ok !== 0 && readOut.readBigUInt64LE(0) === BigInt(target.length);
     };
 
-    const processes = new Map<number, WindowsProcessEnvironment>();
+    const processes = new Map<number, NativeProcess | UnreadProcess>();
     for (const pid of pids) {
       if (!Number.isInteger(pid) || pid <= 0 || processes.has(pid)) continue;
-      const handle = load({
+      // Stands unless every read below succeeds.
+      processes.set(pid, { status: "unreadable", reason: "process memory could not be read" });
+      const { value: handle, errnoCode } = load({
         library: KERNEL32,
         funcName: "OpenProcess",
         retType: DataType.BigInt,
         paramsType: [DataType.U32, DataType.I32, DataType.U32],
         paramsValue: [PROCESS_QUERY_INFORMATION_VM_READ, 0, pid],
-      }) as bigint;
-      if (handle === 0n || handle === -1n || handle === 0xffffffffffffffffn) continue;
+        errno: true,
+      }) as unknown as { readonly value: bigint; readonly errnoCode: number };
+      if (handle === 0n || handle === -1n || handle === 0xffffffffffffffffn) {
+        processes.set(
+          pid,
+          errnoCode === ERROR_INVALID_PARAMETER
+            ? { status: "missing" }
+            : { status: "unreadable", reason: `OpenProcess error ${errnoCode}` },
+        );
+        continue;
+      }
       try {
         const status = load({
           library: NTDLL,
@@ -119,18 +145,14 @@ export const readNativeWindowsProcessEnvironments = (
         if (cmdLength > 0 && !readInto(handle, cmdAddress, cmdBuf)) continue;
         const envBuf = Buffer.allocUnsafe(Number(envSizeBig));
         if (!readInto(handle, envAddress, envBuf)) continue;
-        let value: string | null = null;
-        for (const entry of envBuf.toString("utf16le").split("\0")) {
-          if (entry.length === 0) break;
-          if (
-            entry.length >= prefix.length &&
-            entry.slice(0, prefix.length).toLowerCase() === prefix
-          ) {
-            value = entry.slice(prefix.length);
-            break;
-          }
-        }
-        processes.set(pid, { parentPid, value, commandLine: cmdBuf.toString("utf16le") });
+        const entries = envBuf.toString("utf16le").split("\0");
+        const end = entries.indexOf("");
+        processes.set(pid, {
+          status: "ok",
+          parentPid,
+          commandLine: cmdBuf.toString("utf16le"),
+          variables: end === -1 ? entries : entries.slice(0, end),
+        });
       } finally {
         load({
           library: KERNEL32,
@@ -146,6 +168,53 @@ export const readNativeWindowsProcessEnvironments = (
     return null;
   }
 };
+
+export const readNativeWindowsProcessEnvironments = (
+  loaded: typeof import("ffi-rs"),
+  pids: ReadonlyArray<number>,
+  variable: string,
+): ReadonlyMap<number, WindowsProcessEnvironment> | null => {
+  const read = readNativeProcesses(loaded, pids);
+  if (read === null) return null;
+  const prefix = `${variable.toLowerCase()}=`;
+  const processes = new Map<number, WindowsProcessEnvironment>();
+  for (const [pid, found] of read) {
+    if (found.status !== "ok") continue;
+    const { parentPid, commandLine, variables } = found;
+    const entry = variables.find(
+      (candidate) => candidate.slice(0, prefix.length).toLowerCase() === prefix,
+    );
+    processes.set(pid, { parentPid, value: entry?.slice(prefix.length) ?? null, commandLine });
+  }
+  return processes;
+};
+
+/**
+ * Has an entry for every pid asked for. There is no PowerShell fallback: without FFI, every
+ * process is unreadable.
+ */
+export const readWindowsProcessEnvironmentNames = Effect.fn("windowsProcessEnvironment.readNames")(
+  function* (pids: ReadonlyArray<number>) {
+    const arch = yield* HostProcess.Architecture;
+    const supported =
+      (yield* HostProcess.Platform) === "win32" && (arch === "x64" || arch === "arm64");
+    const binding = supported ? yield* NativeBinding : null;
+    const read =
+      binding === null ? null : yield* Effect.sync(() => readNativeProcesses(binding, pids));
+    return new Map(
+      pids.map((pid): [number, ProcessEnvironmentNames] => {
+        const found = read?.get(pid);
+        if (found === undefined) {
+          return [pid, { status: "unreadable", reason: "native process reads are unavailable" }];
+        }
+        if (found.status !== "ok") return [pid, found];
+        // Windows keeps per-drive folders in variables whose names start with "=", such as `=C:`.
+        const names = found.variables.map((entry) => entry.split(/(?<!^)=/, 1)[0]!);
+        return [pid, { status: "ok", names: new Set(names) }];
+      }),
+    );
+  },
+);
 
 // Windows exposes no other process's environment through WMI or a CLI, so this reads it from the
 // process's PEB, which is what Process Explorer does. x64 offsets; WOW64 processes still carry an

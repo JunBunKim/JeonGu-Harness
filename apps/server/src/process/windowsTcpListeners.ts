@@ -1,7 +1,7 @@
 import * as NodeModule from "node:module";
+import * as NodeNet from "node:net";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { LSOF_LOCAL_HOST_TOKENS } from "@t3tools/shared/preview";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -23,6 +23,8 @@ const MIB_TCP6ROW_OWNER_PID_BYTES = 56;
 const requireForFfi = NodeModule.createRequire(import.meta.url);
 
 export interface WindowsTcpListener {
+  /** The bound address: dotted IPv4, or compressed lowercase IPv6 without brackets or a zone. */
+  readonly address: string;
   readonly port: number;
   readonly pid: number | null;
 }
@@ -43,21 +45,17 @@ export const NativeBinding = Context.Reference<typeof import("ffi-rs") | null>(
   },
 );
 
-const isLocalIpv4 = (buf: Buffer, offset: number): boolean => {
-  const a = buf[offset];
-  const b = buf[offset + 1];
-  const c = buf[offset + 2];
-  const d = buf[offset + 3];
-  return (a === 0 && b === 0 && c === 0 && d === 0) || (a === 127 && b === 0 && c === 0 && d === 1);
+const LOCAL_ADDRESSES: ReadonlySet<string> = new Set(["0.0.0.0", "127.0.0.1", "::", "::1"]);
+
+/** One spelling per IP address, so `[0:0::1]` and `::1%4` both read `::1`; null when invalid. */
+export const normalizeIpAddress = (text: string): string | null => {
+  if (NodeNet.isIPv4(text)) return text;
+  const address = text.replace(/^\[(.*)\]$/, "$1").replace(/%.*$/, "");
+  return NodeNet.isIPv6(address) ? new URL(`http://[${address}]`).hostname.slice(1, -1) : null;
 };
 
-const isLocalIpv6 = (buf: Buffer, offset: number): boolean => {
-  for (let i = 0; i < 15; i += 1) {
-    if (buf[offset + i] !== 0) return false;
-  }
-  const last = buf[offset + 15];
-  return last === 0 || last === 1;
-};
+export const formatIpv6Address = (bytes: Buffer): string =>
+  normalizeIpAddress(bytes.toString("hex").replace(/(.{4})(?=.)/g, "$1:"))!;
 
 const readNativeWindowsTcpListeners = (
   loaded: typeof import("ffi-rs"),
@@ -99,11 +97,11 @@ const readNativeWindowsTcpListeners = (
     if (4 + v4Count * MIB_TCPROW_OWNER_PID_BYTES > v4.length) return null;
     for (let i = 0; i < v4Count; i += 1) {
       const offset = 4 + i * MIB_TCPROW_OWNER_PID_BYTES;
-      if (!isLocalIpv4(v4, offset + 4)) continue;
       const port = v4.readUInt16BE(offset + 8);
       if (port <= 0 || port >= 65536) continue;
       const pid = v4.readUInt32LE(offset + 20);
-      listeners.push({ port, pid: pid > 0 ? pid : null });
+      const address = v4.subarray(offset + 4, offset + 8).join(".");
+      listeners.push({ address, port, pid: pid > 0 ? pid : null });
     }
 
     const v6 = queryTable(AF_INET6);
@@ -112,11 +110,11 @@ const readNativeWindowsTcpListeners = (
     if (4 + v6Count * MIB_TCP6ROW_OWNER_PID_BYTES > v6.length) return null;
     for (let i = 0; i < v6Count; i += 1) {
       const offset = 4 + i * MIB_TCP6ROW_OWNER_PID_BYTES;
-      if (!isLocalIpv6(v6, offset)) continue;
       const port = v6.readUInt16BE(offset + 20);
       if (port <= 0 || port >= 65536) continue;
       const pid = v6.readUInt32LE(offset + 52);
-      listeners.push({ port, pid: pid > 0 ? pid : null });
+      const address = formatIpv6Address(v6.subarray(offset, offset + 16));
+      listeners.push({ address, port, pid: pid > 0 ? pid : null });
     }
     return listeners;
   } catch {
@@ -124,37 +122,34 @@ const readNativeWindowsTcpListeners = (
   }
 };
 
-const parseWindowsTcpListenerLine = (line: string): WindowsTcpListener | null => {
+/** Null for a listening row whose endpoint cannot be read; undefined for every other row. */
+const parseWindowsTcpListenerLine = (line: string): WindowsTcpListener | null | undefined => {
   // Foreign port `:0` identifies a listening TCP socket regardless of Windows locale.
   const fields = line.trim().split(/\s+/);
-  if (fields.length < 4 || fields[0]?.toUpperCase() !== "TCP") return null;
+  if (fields.length < 4 || fields[0]?.toUpperCase() !== "TCP") return undefined;
   const localEndpoint = fields[1] ?? "";
   const foreignEndpoint = fields[2] ?? "";
-  if (!foreignEndpoint.endsWith(":0")) return null;
+  if (!foreignEndpoint.endsWith(":0")) return undefined;
   const lastColon = localEndpoint.lastIndexOf(":");
-  if (lastColon <= 0) return null;
-  const host = localEndpoint.slice(0, lastColon);
-  if (!LSOF_LOCAL_HOST_TOKENS.has(host) && host !== "::") return null;
+  const address = normalizeIpAddress(localEndpoint.slice(0, Math.max(lastColon, 0)));
+  if (address === null) return null;
   const port = Number(localEndpoint.slice(lastColon + 1));
   if (!Number.isInteger(port) || port <= 0 || port >= 65536) return null;
   const pid = Number(fields.at(-1));
-  return { port, pid: Number.isInteger(pid) && pid > 0 ? pid : null };
+  return { address, port, pid: Number.isInteger(pid) && pid > 0 ? pid : null };
 };
-
-const parseWindowsTcpListeners = (raw: string): ReadonlyArray<WindowsTcpListener> =>
-  raw.split(/\r?\n/g).flatMap((line) => {
-    const listener = parseWindowsTcpListenerLine(line);
-    return listener === null ? [] : [listener];
-  });
 
 const exitedWithError = (result: ProcessRunner.ProcessRunOutput): boolean =>
   result.code !== null && result.code !== 0;
 
-/** Resolves to `null` when both native FFI and netstat fallback fail. */
-export const queryWindowsTcpListeners = Effect.fn("windowsTcpListeners.query")(function* (
+/** Listening rows on every address, null for one netstat printed but this could not read. */
+const readTcpListenerRows = Effect.fn("windowsTcpListeners.readRows")(function* (
   processRunner: ProcessRunner.ProcessRunner["Service"],
   netstatCommand: string,
-) {
+): Effect.fn.Return<
+  ReadonlyArray<WindowsTcpListener | null> | null,
+  ProcessRunner.ProcessRunError
+> {
   if ((yield* HostProcess.Platform) === "win32") {
     const binding = yield* NativeBinding;
     if (binding !== null) {
@@ -175,5 +170,31 @@ export const queryWindowsTcpListeners = Effect.fn("windowsTcpListeners.query")(f
   // One failed query leaves a partial snapshot that could hide another process sharing a
   // port across IPv4/IPv6.
   if (exitedWithError(tcp4) || exitedWithError(tcp6)) return null;
-  return parseWindowsTcpListeners(`${tcp4.stdout}\n${tcp6.stdout}`);
+  return `${tcp4.stdout}\n${tcp6.stdout}`
+    .split(/\r?\n/g)
+    .map(parseWindowsTcpListenerLine)
+    .filter((row) => row !== undefined);
+});
+
+/** Loopback and wildcard listeners. Resolves to `null` when native FFI and netstat both fail. */
+export const queryWindowsTcpListeners = Effect.fn("windowsTcpListeners.query")(function* (
+  processRunner: ProcessRunner.ProcessRunner["Service"],
+  netstatCommand: string,
+) {
+  const rows = yield* readTcpListenerRows(processRunner, netstatCommand);
+  if (rows === null) return null;
+  return rows.filter((row) => row !== null).filter(({ address }) => LOCAL_ADDRESSES.has(address));
+});
+
+/**
+ * Listeners on every address. Resolves to `null` when any of them could not be read, so a caller
+ * never mistakes a partial list for all of them.
+ */
+export const queryAllWindowsTcpListeners = Effect.fn("windowsTcpListeners.queryAll")(function* (
+  processRunner: ProcessRunner.ProcessRunner["Service"],
+  netstatCommand: string,
+) {
+  const rows = yield* readTcpListenerRows(processRunner, netstatCommand);
+  const listeners = rows?.filter((row) => row !== null);
+  return listeners === undefined || listeners.length !== rows?.length ? null : listeners;
 });

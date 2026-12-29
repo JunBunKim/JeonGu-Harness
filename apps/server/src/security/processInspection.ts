@@ -1,0 +1,407 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import type * as PlatformError from "effect/PlatformError";
+import * as Schema from "effect/Schema";
+
+import * as MacProcessEnvironment from "../process/macProcessEnvironment.ts";
+import * as WindowsProcessEnvironment from "../process/windowsProcessEnvironment.ts";
+import * as WindowsProcessTable from "../process/windowsProcessTable.ts";
+import * as WindowsTcpListeners from "../process/windowsTcpListeners.ts";
+import * as ProcessRunner from "../processRunner.ts";
+
+const COMMAND_TIMEOUT = Duration.seconds(5);
+const PROC_TCP_LISTEN = "0A";
+const DEFAULT_FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
+  "SSH_AUTH_SOCK",
+  "GITHUB_TOKEN",
+  "GH_TOKEN",
+]);
+
+const REASONS = {
+  "unsupported-platform": "cannot be inspected on this platform",
+  "listeners-unreadable": "has TCP listeners that could not all be read",
+  "no-listeners": "has no TCP listener",
+  "port-missing": "is not listening on the expected port",
+  "non-loopback": "is listening on an address other computers can reach",
+  "table-unreadable": "could not be placed in a complete process list",
+  "root-exited": "is no longer running",
+  "environment-unreadable": "has an environment that could not be read",
+  "forbidden-variable": "has a forbidden environment variable",
+  "tree-changing": "kept starting processes during the check",
+} as const;
+
+export class ProcessInspectionError extends Schema.TaggedError<ProcessInspectionError>()(
+  "ProcessInspectionError",
+  {
+    reason: Schema.Literals(Object.keys(REASONS) as Array<keyof typeof REASONS>),
+    pid: Schema.Number,
+    variable: Schema.optional(Schema.String),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return `Process ${this.pid} ${REASONS[this.reason]}.`;
+  }
+}
+
+type HostRead<A> = Effect.Effect<
+  A,
+  PlatformError.PlatformError | ProcessRunner.ProcessRunError,
+  FileSystem.FileSystem | ProcessRunner.ProcessRunner
+>;
+
+export interface TcpListener {
+  /** An IP address as `normalizeIpAddress` spells it, or `*` where `lsof` reports a wildcard. */
+  readonly address: string;
+  readonly port: number;
+}
+
+const readWindowsListeners = Effect.fnUntraced(function* (pid: number) {
+  const listeners = yield* WindowsTcpListeners.queryAllWindowsTcpListeners(
+    yield* ProcessRunner.ProcessRunner,
+    windowsSystem32Path(yield* HostProcess.Environment, "netstat.exe"),
+  );
+  // A listener without an owner could be this process's.
+  if (listeners === null || listeners.some((listener) => listener.pid === null)) return null;
+  return listeners.filter((listener) => listener.pid === pid);
+});
+
+/** Each 32-bit word of the hex address is little-endian. */
+const decodeProcAddress = (hex: string): string | null => {
+  if (!/^(?:[0-9A-F]{8}|[0-9A-F]{32})$/i.test(hex)) return null;
+  const bytes = Buffer.from(hex, "hex").swap32();
+  return bytes.length === 4 ? bytes.join(".") : WindowsTcpListeners.formatIpv6Address(bytes);
+};
+
+const readLinuxListeners = Effect.fnUntraced(function* (pid: number) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const links = yield* Effect.forEach(
+    yield* fileSystem.readDirectory(`/proc/${pid}/fd`),
+    (fd) =>
+      fileSystem.readLink(`/proc/${pid}/fd/${fd}`).pipe(
+        // The process closed it after the folder was listed.
+        Effect.catchIf(
+          (error) => error.reason._tag === "NotFound",
+          () => Effect.succeed(""),
+        ),
+      ),
+    { concurrency: 16 },
+  );
+  const inodes = new Set(links.flatMap((link) => /^socket:\[(\d+)\]$/.exec(link)?.[1] ?? []));
+  const listeners: Array<TcpListener> = [];
+  for (const path of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+    const [header = "", ...rows] = (yield* fileSystem.readFileString(path)).split("\n");
+    if (!/^\s*sl\s+local_address\s/.test(header)) return null;
+    for (const row of rows) {
+      if (row.trim() === "") continue;
+      const fields = row.trim().split(/\s+/);
+      const inode = fields[9];
+      if (inode === undefined) return null;
+      if (fields[3] !== PROC_TCP_LISTEN || !inodes.has(inode)) continue;
+      const [hexAddress = "", hexPort = ""] = fields[1]!.split(":");
+      const address = decodeProcAddress(hexAddress);
+      const port = Number.parseInt(hexPort, 16);
+      if (address === null || !(port > 0)) return null;
+      listeners.push({ address, port });
+    }
+  }
+  return listeners;
+});
+
+const readMacListeners = Effect.fnUntraced(function* (pid: number) {
+  const processRunner = yield* ProcessRunner.ProcessRunner;
+  const result = yield* processRunner.run({
+    command: "lsof",
+    args: ["-nP", "-iTCP", "-sTCP:LISTEN", "-a", "-p", String(pid), "-F", "pcn"],
+    timeout: COMMAND_TIMEOUT,
+  });
+  // lsof also exits 1 when the process has no listener, which no caller accepts either.
+  if (result.code !== 0) return null;
+  const listeners: Array<TcpListener> = [];
+  let files = 0;
+  for (const line of result.stdout.split("\n")) {
+    if (line.startsWith("p") && line !== `p${pid}`) return null;
+    if (line.startsWith("f")) files += 1;
+    if (!line.startsWith("n")) continue;
+    const [, host = "", portText] = /^n(.+):(\d+)(?: \(LISTEN\))?$/.exec(line) ?? [];
+    const address = host === "*" ? host : WindowsTcpListeners.normalizeIpAddress(host);
+    if (address === null || portText === undefined) return null;
+    listeners.push({ address, port: Number(portText) });
+  }
+  return files > listeners.length ? null : listeners;
+});
+
+const LISTENER_READERS: Partial<
+  Record<NodeJS.Platform, (pid: number) => HostRead<ReadonlyArray<TcpListener> | null>>
+> = { win32: readWindowsListeners, linux: readLinuxListeners, darwin: readMacListeners };
+
+/** Every TCP listener `pid` owns, on any address. Fails when that list might be incomplete. */
+export const queryPidTcpListeners = Effect.fn("processInspection.queryPidTcpListeners")(function* (
+  pid: number,
+) {
+  const read = LISTENER_READERS[yield* HostProcess.Platform];
+  if (read === undefined) {
+    return yield* new ProcessInspectionError({ reason: "unsupported-platform", pid });
+  }
+  const listeners = yield* read(pid).pipe(
+    Effect.mapError(
+      (cause) => new ProcessInspectionError({ reason: "listeners-unreadable", pid, cause }),
+    ),
+  );
+  if (listeners === null) {
+    return yield* new ProcessInspectionError({ reason: "listeners-unreadable", pid });
+  }
+  return listeners.map(({ address, port }): TcpListener => ({ address, port }));
+});
+
+/** True only for `127.0.0.0/8`, `::1` and IPv4-mapped `127.0.0.0/8`; never for a host name. */
+export const isLoopbackAddress = (address: string): boolean => {
+  const normalized = WindowsTcpListeners.normalizeIpAddress(address);
+  return normalized !== null && /^(?:127\.|::1$|::ffff:7f[0-9a-f]{2}:)/.test(normalized);
+};
+
+/** `listeners` is every listener `pid` owns, or null when that could not be read. */
+export const verifyLoopbackOnlyListeners = Effect.fn(
+  "processInspection.verifyLoopbackOnlyListeners",
+)(function* (input: {
+  readonly pid: number;
+  readonly expectedPort: number;
+  readonly listeners: ReadonlyArray<TcpListener> | null;
+}) {
+  const { pid, expectedPort, listeners } = input;
+  const reason =
+    listeners === null
+      ? "listeners-unreadable"
+      : listeners.length === 0
+        ? "no-listeners"
+        : !listeners.every(({ address }) => isLoopbackAddress(address))
+          ? "non-loopback"
+          : !listeners.some(({ port }) => port === expectedPort)
+            ? "port-missing"
+            : null;
+  if (reason !== null) return yield* new ProcessInspectionError({ reason, pid });
+});
+
+export interface ProcessTreeReader {
+  /** Every running process's parent; null when the list might be incomplete. */
+  readonly readParents: HostRead<ReadonlyMap<number, number> | null>;
+  /** A pid left out of the result counts as unreadable. */
+  readonly readNames: (
+    pids: ReadonlyArray<number>,
+  ) => HostRead<ReadonlyMap<number, WindowsProcessEnvironment.ProcessEnvironmentNames>>;
+}
+
+const variableNames = (entries: ReadonlyArray<string>): ReadonlySet<string> =>
+  new Set(entries.flatMap((entry) => /^([^=]+)=/s.exec(entry)?.[1] ?? []));
+
+const environmentNames = (
+  names: ReadonlySet<string>,
+  complete: boolean,
+): WindowsProcessEnvironment.ProcessEnvironmentNames =>
+  complete && names.size > 0
+    ? { status: "ok", names }
+    : { status: "unreadable", reason: "the environment was empty or overwritten" };
+
+const windowsTreeReader: ProcessTreeReader = {
+  readParents: Effect.gen(function* () {
+    const table = yield* WindowsProcessTable.readWindowsProcessTableNative();
+    return table === null ? null : new Map(table.map(({ pid, ppid }) => [pid, ppid]));
+  }),
+  readNames: WindowsProcessEnvironment.readWindowsProcessEnvironmentNames,
+};
+
+const linuxTreeReader: ProcessTreeReader = {
+  readParents: Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const pids = (yield* fileSystem.readDirectory("/proc")).filter((name) => /^\d+$/.test(name));
+    const rows = yield* Effect.forEach(
+      pids,
+      Effect.fnUntraced(function* (pid) {
+        const stat = yield* fileSystem
+          .readFileString(`/proc/${pid}/stat`)
+          .pipe(
+            Effect.catch((error) =>
+              Effect.flatMap(fileSystem.exists(`/proc/${pid}`), (exists) =>
+                exists ? Effect.fail(error) : Effect.succeed(null),
+              ),
+            ),
+          );
+        if (stat === null) return [];
+        // The command field can hold spaces and parentheses, so read from after its end.
+        const fields = stat
+          .slice(stat.lastIndexOf(")") + 1)
+          .trim()
+          .split(" ");
+        const [state, parent, threads] = [fields[0], Number(fields[1]), Number(fields[17])];
+        if (!Number.isInteger(parent) || !Number.isInteger(threads)) return [null];
+        // A main thread that exited before the others also reads as a zombie.
+        return state === "Z" && threads <= 1 ? [] : [[Number(pid), parent] as const];
+      }),
+      { concurrency: 16 },
+    );
+    const parents = rows.flat().filter((row) => row !== null);
+    return parents.length < rows.flat().length ? null : new Map(parents);
+  }),
+  readNames: Effect.fnUntraced(function* (pids) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const rows = yield* Effect.forEach(
+      pids,
+      (pid) =>
+        fileSystem.readFileString(`/proc/${pid}/environ`).pipe(
+          Effect.map((raw) => {
+            const entries = raw.split("\0").filter((entry) => entry !== "");
+            // A program that sets its own title can write over its environment.
+            const complete = entries.every((entry) => entry.includes("="));
+            return [pid, environmentNames(variableNames(entries), complete)] as const;
+          }),
+          Effect.orElseSucceed(() => [pid, environmentNames(new Set(), false)] as const),
+        ),
+      { concurrency: 16 },
+    );
+    return new Map(rows);
+  }),
+};
+
+const macNames = ({ argumentCount, text }: MacProcessEnvironment.MacProcessArguments) => {
+  const entries = text.split("\0").slice(1);
+  const firstArgument = entries.findIndex((entry) => entry !== "");
+  const environment = firstArgument < 0 ? [] : entries.slice(firstArgument + argumentCount);
+  // A long `process.title` joins the arguments into fewer entries, so skipping `argumentCount` of
+  // them can pass over variables too. Names are taken from the arguments as well for that reason.
+  return environmentNames(variableNames(entries), variableNames(environment).size > 0);
+};
+
+const macTreeReader: ProcessTreeReader = {
+  readParents: Effect.gen(function* () {
+    const processRunner = yield* ProcessRunner.ProcessRunner;
+    const result = yield* processRunner.run({
+      command: "/bin/sh",
+      // `ps` lists itself, and would look like a new process each time this runs inside the tree.
+      args: ["-c", "echo $$; exec ps -A -o pid=,ppid=,stat="],
+      timeout: COMMAND_TIMEOUT,
+    });
+    const [psPid, ...lines] = result.stdout.trim().split("\n");
+    const rows = lines.map((line) => /^\s*(\d+)\s+(\d+)\s+(\S+)\s*$/.exec(line));
+    if (result.code !== 0 || rows.includes(null)) return null;
+    return new Map(
+      rows.flatMap((row) =>
+        row === null || row[1] === psPid || row[3]!.startsWith("Z")
+          ? []
+          : [[Number(row[1]), Number(row[2])] as const],
+      ),
+    );
+  }),
+  readNames: Effect.fnUntraced(function* (pids) {
+    const processRunner = yield* ProcessRunner.ProcessRunner;
+    const native = yield* MacProcessEnvironment.readMacProcessArguments(pids);
+    const names = new Map([...native].map(([pid, found]) => [pid, macNames(found)]));
+    const unread = pids.filter((pid) => !native.has(pid));
+    if (unread.length === 0) return names;
+    const readCommands = (flags: ReadonlyArray<string>) =>
+      processRunner
+        .run({
+          command: "ps",
+          args: [...flags, "-ww", "-o", "pid=,command=", "-p", unread.join(",")],
+          timeout: COMMAND_TIMEOUT,
+        })
+        .pipe(
+          Effect.map(
+            ({ stdout }) =>
+              new Map(
+                [...stdout.matchAll(/^\s*(\d+) (.*)$/gm)].map((row) => [Number(row[1]), row[2]!]),
+              ),
+          ),
+        );
+    const commands = yield* readCommands([]);
+    // `-E` appends the environment to the same command line.
+    for (const [pid, line] of yield* readCommands(["-E"])) {
+      const command = commands.get(pid);
+      if (command === undefined || !line.startsWith(command)) continue;
+      const environment = variableNames(line.slice(command.length).split(/\s+/));
+      names.set(pid, environmentNames(environment, true));
+    }
+    return names;
+  }),
+};
+
+const NATIVE_READERS: Partial<Record<NodeJS.Platform, ProcessTreeReader>> = {
+  win32: windowsTreeReader,
+  linux: linuxTreeReader,
+  darwin: macTreeReader,
+};
+
+const processTree = (parents: ReadonlyMap<number, number>, rootPid: number) => {
+  const tree = new Set([rootPid]);
+  // A set visits members added while it is being iterated.
+  for (const pid of tree) {
+    for (const [child, parent] of parents) if (parent === pid) tree.add(child);
+  }
+  return [...tree];
+};
+
+/**
+ * Fails unless `rootPid` and every live descendant was read and none has a forbidden variable.
+ * Each pass reads the whole tree again, since a pid read earlier can belong to a new process.
+ */
+export const scanProcessTreeForbiddenEnv = Effect.fn(
+  "processInspection.scanProcessTreeForbiddenEnv",
+)(function* (input: {
+  readonly rootPid: number;
+  readonly forbiddenKeys?: ReadonlySet<string>;
+  readonly maxPasses?: number;
+  readonly reader?: ProcessTreeReader;
+}) {
+  const { rootPid, forbiddenKeys = DEFAULT_FORBIDDEN_KEYS, maxPasses = 3 } = input;
+  const reader = input.reader ?? NATIVE_READERS[yield* HostProcess.Platform];
+  if (reader === undefined) {
+    return yield* new ProcessInspectionError({ reason: "unsupported-platform", pid: rootPid });
+  }
+  const forbidden = new Set([...forbiddenKeys].map((key) => key.toUpperCase()));
+  const readParents = Effect.gen(function* () {
+    const parents = yield* reader.readParents.pipe(
+      Effect.mapError(
+        (cause) => new ProcessInspectionError({ reason: "table-unreadable", pid: rootPid, cause }),
+      ),
+    );
+    if (parents?.has(rootPid)) return parents;
+    const reason = parents === null ? "table-unreadable" : "root-exited";
+    return yield* new ProcessInspectionError({ reason, pid: rootPid });
+  });
+
+  let tree = processTree(yield* readParents, rootPid);
+  for (let pass = 0; pass < maxPasses; pass += 1) {
+    const environments = yield* reader
+      .readNames(tree)
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProcessInspectionError({ reason: "environment-unreadable", pid: rootPid, cause }),
+        ),
+      );
+    const scanned = new Set<number>();
+    for (const pid of tree) {
+      const found = environments.get(pid);
+      if (found?.status !== "ok") continue;
+      const variable = [...found.names].find((name) => forbidden.has(name.toUpperCase()));
+      if (variable !== undefined) {
+        return yield* new ProcessInspectionError({ reason: "forbidden-variable", pid, variable });
+      }
+      scanned.add(pid);
+    }
+    const parents = yield* readParents;
+    const unread = tree.find((pid) => !scanned.has(pid) && parents.has(pid));
+    if (unread !== undefined) {
+      return yield* new ProcessInspectionError({
+        reason: "environment-unreadable",
+        pid: unread,
+        cause: environments.get(unread),
+      });
+    }
+    tree = processTree(parents, rootPid);
+    if (tree.every((pid) => scanned.has(pid))) return { processCount: tree.length };
+  }
+  return yield* new ProcessInspectionError({ reason: "tree-changing", pid: rootPid });
+});
