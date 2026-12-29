@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -18,6 +19,7 @@ import {
   readArtifactStamp,
   verifyQualificationReceipt,
   type QualificationFixtureResult,
+  type QualificationTarget,
 } from "./qualify.ts";
 
 const layer = Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer, NetService.layer);
@@ -33,7 +35,7 @@ const setup = Effect.fn("qualify.test.setup")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-qualify-test-" });
-  const artifactPath = path.join(stateDir, "server.asar");
+  const artifactPath = path.join(stateDir, "bin.mjs");
   yield* fs.writeFileString(artifactPath, "tested build");
   const sha256 = yield* hashQualificationArtifact(artifactPath);
   const receiptPath = path.join(stateDir, "security-qualification.json");
@@ -42,20 +44,23 @@ const setup = Effect.fn("qualify.test.setup")(function* () {
     artifactPath,
     sha256,
     tamper: fs.writeFileString(artifactPath, "other build!"),
-    receiptText: fs.readFileString(receiptPath),
+    readReceipt: fs
+      .readFileString(receiptPath)
+      .pipe(Effect.map((text) => JSON.parse(text) as { readonly worktreeSkipVerified: boolean })),
     files: fs.readDirectory(stateDir),
     fixtureRuns: () => fixtureRuns,
     qualify: (
       options: {
         readonly retest?: boolean;
         readonly activeManagedPolicyFingerprint?: string | null;
+        readonly target?: QualificationTarget;
         readonly fixture?: Effect.Effect<QualificationFixtureResult>;
       } = {},
     ) =>
       qualifyBuild({
+        target: { kind: "script-entry", runtimePath: "unused", entryPath: artifactPath },
         ...options,
         stateDir,
-        target: { executable: "unused", entryArgs: [], artifactPath },
         runFixture: () =>
           Effect.suspend(() => {
             fixtureRuns += 1;
@@ -70,10 +75,10 @@ it.layer(layer)("qualifyBuild", (it) => {
     Effect.gen(function* () {
       const build = yield* setup();
       yield* build.qualify();
-      const failing = build.receiptText.pipe(
+      const failing = build.readReceipt.pipe(
         Effect.orDie,
-        Effect.tap((text) =>
-          Effect.sync(() => assert.include(text, '"worktreeSkipVerified": false')),
+        Effect.tap((receipt) =>
+          Effect.sync(() => assert.strictEqual(receipt.worktreeSkipVerified, false)),
         ),
         Effect.as({ ...passing(build.sha256), passed: false }),
       );
@@ -112,7 +117,7 @@ it.layer(layer)("qualifyBuild", (it) => {
         Effect.as({ ...passing(build.sha256), ...change }),
       );
       yield* Effect.flip(build.qualify({ fixture }));
-      assert.include(yield* build.receiptText, '"worktreeSkipVerified": false');
+      assert.strictEqual((yield* build.readReceipt).worktreeSkipVerified, false);
     }),
   );
 
@@ -130,15 +135,15 @@ it.layer(layer)("qualifyBuild", (it) => {
         })
         .pipe(Effect.forkScoped);
       yield* Deferred.await(started);
-      const pending = yield* build.receiptText;
+      const pending = yield* build.readReceipt;
 
       const second = yield* Effect.flip(build.qualify({ retest: true }));
       assert.strictEqual(second._tag, "QualificationLockedError");
-      assert.strictEqual(yield* build.receiptText, pending);
+      assert.deepStrictEqual(yield* build.readReceipt, pending);
 
       yield* Deferred.succeed(finish, undefined);
       assert.strictEqual((yield* Fiber.join(first)).status, "qualified");
-      assert.sameMembers(yield* build.files, ["server.asar", "security-qualification.json"]);
+      assert.sameMembers(yield* build.files, ["bin.mjs", "security-qualification.json"]);
     }),
   );
 
@@ -165,6 +170,35 @@ it.layer(layer)("qualifyBuild", (it) => {
     }),
   );
 
+  it.effect("refuses an archive from another installation before testing", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const build = yield* setup();
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-qualify-install-" });
+      const resources = (yield* HostProcess.Platform) === "darwin" ? "../Resources" : "resources";
+      const install = Effect.fnUntraced(function* (name: string) {
+        const executablePath = path.join(root, name, "app", "JeonGu");
+        const asarPath = path.join(root, name, "app", resources, "server.asar");
+        yield* fs.makeDirectory(path.dirname(executablePath), { recursive: true });
+        yield* fs.makeDirectory(path.dirname(asarPath), { recursive: true });
+        yield* fs.writeFileString(executablePath, "");
+        yield* fs.writeFileString(asarPath, "tested build");
+        return { kind: "packaged-asar", executablePath, asarPath } as const;
+      });
+      const installed = yield* install("installed");
+      const { asarPath } = yield* install("other");
+
+      const refused = yield* Effect.flip(build.qualify({ target: { ...installed, asarPath } }));
+      assert.strictEqual(refused._tag, "QualificationTargetError");
+      assert.strictEqual(build.fixtureRuns(), 0);
+      assert.deepStrictEqual(yield* build.files, ["bin.mjs"]);
+
+      const { receipt } = yield* build.qualify({ target: installed });
+      assert.strictEqual(receipt.artifactPath, installed.asarPath);
+    }),
+  );
+
   it.effect("verifies only the running build its receipt describes", () =>
     Effect.gen(function* () {
       const build = yield* setup();
@@ -181,7 +215,7 @@ it.layer(layer)("qualifyBuild", (it) => {
           Effect.map((error) => ("mismatch" in error ? error.mismatch : error._tag)),
         );
 
-      assert.strictEqual(yield* verifyQualificationReceipt(running), receipt);
+      assert.deepStrictEqual(yield* verifyQualificationReceipt(running), receipt);
       const { artifactStamp, fixtureDigest, lastAttemptMs } = receipt;
       const pending = { artifactStamp, fixtureDigest, lastAttemptMs };
       assert.deepStrictEqual(
@@ -225,5 +259,8 @@ it.effect("reads only the git commands started after the byte offset", () =>
       submoduleUpdates: [["git", "submodule", "update", "--init"]],
     });
     yield* Effect.flip(parse('{"event":"start","argv":["git","subm'));
+    for (const argv of ["", ',"argv":[]', ',"argv":[""]', ',"argv":["git",7]']) {
+      yield* Effect.flip(parse(`${skipped}{"event":"start"${argv}}\n`));
+    }
   }),
 );

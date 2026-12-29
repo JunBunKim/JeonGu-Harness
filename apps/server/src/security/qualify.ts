@@ -53,7 +53,7 @@ const FIXTURE_CASES = [
 
 /** Raise `revision` when the fixture's steps or checks change, so older receipts stop counting. */
 export const QUALIFICATION_FIXTURE_DIGEST = NodeCrypto.createHash("sha256")
-  .update(JSON.stringify({ revision: 1, cases: FIXTURE_CASES }))
+  .update(JSON.stringify({ revision: 2, cases: FIXTURE_CASES }))
   .digest("hex");
 
 const ArtifactStamp = Schema.Tuple([Schema.Number, Schema.Number, Schema.Number, Schema.Number]);
@@ -123,6 +123,15 @@ export class QualificationFixtureError extends Schema.TaggedError<QualificationF
     const checks =
       this.failedChecks.length === 0 ? "" : ` Failed: ${this.failedChecks.join("; ")}.`;
     return `Build qualification stopped at ${this.stage}.${checks}`;
+  }
+}
+
+export class QualificationTargetError extends Schema.TaggedError<QualificationTargetError>()(
+  "QualificationTargetError",
+  { executablePath: Schema.String, asarPath: Schema.String },
+) {
+  override get message(): string {
+    return `${this.asarPath} is not the server archive of ${this.executablePath}.`;
   }
 }
 
@@ -229,12 +238,14 @@ export const verifyQualificationReceipt = Effect.fn("qualify.verifyQualification
   },
 );
 
-const TraceEvent = Schema.fromJsonString(
-  Schema.Struct({ event: Schema.String, argv: Schema.optional(Schema.Array(Schema.String)) }),
+const decodeTraceEvent = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({ event: Schema.String, argv: Schema.optional(Schema.Unknown) }),
+  ),
 );
-const decodeTraceEvent = Schema.decodeUnknownEffect(TraceEvent);
+const decodeStartArgv = Schema.decodeUnknownEffect(Schema.NonEmptyArray(Schema.NonEmptyString));
 
-/** Reads the commands git started after `fromByte`. A malformed line fails, since it could hide one. */
+/** Reads the commands git started after `fromByte`. A malformed line or start fails, since it could hide one. */
 export const parseGitTrace2Commands = Effect.fn("qualify.parseGitTrace2Commands")(function* (
   trace: Uint8Array,
   fromByte: number,
@@ -244,7 +255,10 @@ export const parseGitTrace2Commands = Effect.fn("qualify.parseGitTrace2Commands"
     lines.filter((line) => line.trim() !== ""),
     (line) => decodeTraceEvent(line),
   );
-  const commands = events.flatMap(({ event, argv }) => (event === "start" && argv ? [argv] : []));
+  const commands = yield* Effect.forEach(
+    events.filter(({ event }) => event === "start"),
+    ({ argv }) => decodeStartArgv(argv),
+  );
   return {
     worktreeAdded: commands.some((argv) => argv.includes("worktree") && argv.includes("add")),
     submoduleUpdates: commands.filter(
@@ -255,14 +269,51 @@ export const parseGitTrace2Commands = Effect.fn("qualify.parseGitTrace2Commands"
   };
 });
 
-export interface QualificationTarget {
-  /** Absolute path of the program that runs the server. Electron runs as Node. */
-  readonly executable: string;
-  /** Arguments before the CLI's own, such as the server's `bin.mjs`; empty for a standalone `t3`. */
-  readonly entryArgs: ReadonlyArray<string>;
-  /** The archive or binary the receipt vouches for. */
-  readonly artifactPath: string;
-}
+/** The one description of a build; what runs and what is hashed both come from it. */
+export type QualificationTarget =
+  | {
+      readonly kind: "packaged-asar";
+      readonly executablePath: string;
+      /** Must be the `server.asar` in this executable's own resources folder. */
+      readonly asarPath: string;
+    }
+  | {
+      readonly kind: "script-entry";
+      readonly runtimePath: string;
+      readonly entryPath: string;
+    };
+
+/** Resolves paths here because the fixture runs in another folder, where a relative one names another file. */
+const resolveTarget = Effect.fn("qualify.resolveTarget")(function* (target: QualificationTarget) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  if (target.kind === "script-entry") {
+    const artifactPath = path.resolve(target.entryPath);
+    return {
+      executablePath: path.resolve(target.runtimePath),
+      entryArgs: [artifactPath],
+      artifactPath,
+    };
+  }
+  const executablePath = path.resolve(target.executablePath);
+  const artifactPath = path.resolve(target.asarPath);
+  const resources = (yield* HostProcess.Platform) === "darwin" ? "../Resources" : "resources";
+  const realPath = (location: string) =>
+    fs.realPath(location).pipe(Effect.mapError(artifactError(location)));
+  const installation = path.dirname(yield* realPath(executablePath));
+  if (
+    path.basename(artifactPath) !== "server.asar" ||
+    (yield* realPath(path.dirname(artifactPath))) !==
+      (yield* realPath(path.join(installation, resources)))
+  ) {
+    return yield* new QualificationTargetError({ executablePath, asarPath: artifactPath });
+  }
+  return {
+    executablePath,
+    entryArgs: [path.join(artifactPath, "apps", "server", "dist", "bin.mjs")],
+    artifactPath,
+  };
+});
 
 export interface QualificationFixtureResult {
   readonly passed: boolean;
@@ -286,7 +337,7 @@ const ProjectFile = Schema.fromJsonString(Schema.Struct({ worktreeSubmodules: Sc
 const decodeProjectFile = Schema.decodeUnknownEffect(ProjectFile);
 
 const runFixtureIn = Effect.fn("qualify.runFixtureIn")(function* (
-  target: QualificationTarget,
+  target: Effect.Success<ReturnType<typeof resolveTarget>>,
   runDir: string,
   enterStage: (stage: string) => void,
 ) {
@@ -357,7 +408,7 @@ const runFixtureIn = Effect.fn("qualify.runFixtureIn")(function* (
     return output.trimEnd();
   }, Effect.scoped);
   const t3 = (...args: ReadonlyArray<string>) =>
-    run(target.executable, [...target.entryArgs, ...args, "--base-dir", baseDir], runDir);
+    run(target.executablePath, [...target.entryArgs, ...args, "--base-dir", baseDir], runDir);
   const gitIn = (cwd: string, ...args: ReadonlyArray<string>) => run(git, args, cwd);
 
   enterStage("local repositories");
@@ -382,7 +433,7 @@ const runFixtureIn = Effect.fn("qualify.runFixtureIn")(function* (
   const serveArgs = ["serve", "--host", "127.0.0.1", "--port", String(port), "--no-browser"];
   const server = yield* spawner.spawn(
     ChildProcess.make(
-      target.executable,
+      target.executablePath,
       [...target.entryArgs, ...serveArgs, "--base-dir", baseDir],
       {
         cwd: runDir,
@@ -590,9 +641,13 @@ export const runWorktreeQualificationFixture = Effect.fn("qualify.runWorktreeQua
                 Effect.ignore({ log: true }),
               ),
         ));
-      return yield* runFixtureIn(target, yield* fs.realPath(runDir), (next) => {
-        stage = next;
-      });
+      return yield* runFixtureIn(
+        yield* resolveTarget(target),
+        yield* fs.realPath(runDir),
+        (next) => {
+          stage = next;
+        },
+      );
     }).pipe(
       Effect.scoped,
       Effect.timeout("7 minutes"),
@@ -614,7 +669,7 @@ export const qualifyBuild = Effect.fn("qualify.qualifyBuild")(function* (input: 
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const { artifactPath } = input.target;
+  const { artifactPath } = yield* resolveTarget(input.target);
   const activePolicy = input.activeManagedPolicyFingerprint;
   const receiptPath = input.receiptPath ?? path.join(input.stateDir, "security-qualification.json");
   const lockPath = `${receiptPath}.lock`;
