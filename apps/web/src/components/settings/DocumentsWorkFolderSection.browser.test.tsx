@@ -52,6 +52,8 @@ const clearButton = (screen: Screen) => screen.getByRole("button", { name: "Turn
 it("edits and turns off the Documents work folder", async () => {
   const { saved, section } = setup();
   await using screen = await render(section("Work"));
+  // Two environments are selected (Desk + Old server), so the heading names the target.
+  await expect.element(screen.getByText("Documents work folder · Desk")).toBeVisible();
   await expect.element(field(screen)).toHaveValue("Work");
   await expect.element(saveButton(screen)).toBeDisabled();
 
@@ -73,7 +75,7 @@ it("edits and turns off the Documents work folder", async () => {
   await expect.element(clearButton(screen)).toBeDisabled();
 });
 
-it("keeps the typed folder and the server's reason when a save fails", async () => {
+it("keeps the typed folder and the server's reason when a save or turn-off fails", async () => {
   const failure = new SafetyFloorSettingsError({ reason: "not-saved" });
   const { section } = setup({ error: failure });
   await using screen = await render(section("Work"));
@@ -82,6 +84,13 @@ it("keeps the typed folder and the server's reason when a save fails", async () 
   await expect.element(screen.getByRole("alert")).toHaveTextContent(failure.message);
   await expect.element(field(screen)).toHaveValue("Agents");
   await expect.element(saveButton(screen)).toBeEnabled();
+
+  await field(screen).fill("a/b");
+  await clearButton(screen).click();
+  await expect.element(screen.getByRole("alert").getByText(failure.message)).toBeVisible();
+  await expect
+    .element(screen.getByRole("alert").getByText(/^Enter the name of one folder/))
+    .toBeVisible();
 });
 
 it("disables every control under a managed lock or without write access", async () => {

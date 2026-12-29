@@ -12,7 +12,7 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { SafetyFloorDocumentsState, ServerConfig } from "@t3tools/contracts/server";
 import { useMessages } from "gt-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -57,7 +57,7 @@ export function DocumentsWorkFolderSection({
               ? "documents-work-folder"
               : `documents-work-folder-${environment.environmentId}`
           }
-          showEnvironmentLabel={capable.length > 1}
+          showEnvironmentLabel={environments.length > 1}
           saveFolder={saveFolder}
         />
       ))}
@@ -89,6 +89,7 @@ function EnvironmentDocumentsWorkFolder({
   const [edited, setEdited] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const savingRef = useRef(false);
 
   const locked = isDocumentsWorkFolderLocked(config);
   const writable = canWrite && !locked;
@@ -98,9 +99,12 @@ function EnvironmentDocumentsWorkFolder({
   const canClear = canClearDocumentsWorkFolder({ state, locked, canWrite, saving });
 
   const save = async (documentsWorkFolder: string) => {
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setError(null);
     const result = await runSave({ environmentId, input: { documentsWorkFolder } });
+    savingRef.current = false;
     setSaving(false);
     setError(documentsWorkFolderSaveError(result, m));
     if (result._tag === "Success") setEdited(null);
@@ -112,7 +116,10 @@ function EnvironmentDocumentsWorkFolder({
     : canWrite
       ? null
       : m(DOCUMENTS_WORK_FOLDER_COPY.readOnly);
-  const problem = parsed.ok ? error : m(parsed.message);
+  const problems = [
+    ...(parsed.ok ? [] : [{ key: "validation", message: m(parsed.message) }]),
+    ...(error === null ? [] : [{ key: "error", message: error }]),
+  ];
 
   return (
     <SettingsSection
@@ -129,10 +136,12 @@ function EnvironmentDocumentsWorkFolder({
         title={m(DOCUMENTS_WORK_FOLDER_COPY.fieldLabel)}
         description={notice}
         status={
-          problem !== null ? (
-            <span role="alert" className="text-destructive">
-              {problem}
-            </span>
+          problems.length > 0 ? (
+            <div role="alert" className="flex flex-col gap-1 text-destructive">
+              {problems.map(({ key, message }) => (
+                <span key={key}>{message}</span>
+              ))}
+            </div>
           ) : null
         }
         control={

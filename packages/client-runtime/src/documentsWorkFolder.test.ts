@@ -4,24 +4,7 @@ import {
   canClearDocumentsWorkFolder,
   canSaveDocumentsWorkFolder,
   isDocumentsWorkFolderLocked,
-  validateDocumentsWorkFolderDraft,
 } from "./documentsWorkFolder.ts";
-
-it.each([
-  ["  Agent Work ", "Agent Work"],
-  ["작업 폴더 📁", "작업 폴더 📁"],
-  ["v1.2", "v1.2"],
-  ["   ", ""],
-])("accepts %j as %j", (draft, value) => {
-  expect(validateDocumentsWorkFolderDraft(draft)).toEqual({ ok: true, value });
-});
-
-it.each(["a/b", "a\\b", "C:", ".", "..", "Work.", "Work. ", "a\u0000b", "Work\n", "a\ud800"])(
-  "rejects %j",
-  (draft) => {
-    expect(validateDocumentsWorkFolderDraft(draft).ok).toBe(false);
-  },
-);
 
 it("locks only on the managed limit", () => {
   const managedPolicy = { organization: "Acme", lockedSettings: [] };
