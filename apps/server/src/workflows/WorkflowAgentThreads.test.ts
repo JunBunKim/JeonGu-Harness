@@ -57,6 +57,7 @@ const providers = [
 const getById = () => Effect.succeedSome({ id: projectId, workspaceRoot: "/tmp/wf" });
 const getEnvironmentId = Effect.succeed(EnvironmentId.make("env-local"));
 const recordReads: Array<ReadonlyArray<string>> = [];
+const peerCalls: Array<string> = [];
 const emptyThreads = provide(ThreadManagement.ThreadManagementService, {
   getThreadRecords: (_id: ThreadId, fields: ReadonlyArray<string>) =>
     Effect.sync(() => {
@@ -69,7 +70,12 @@ const staticDeps = Layer.mergeAll(
   provide(ProviderRegistry.ProviderRegistry, { getProviders: Effect.succeed(providers) }),
   ServerSettings.layerTest(),
   provide(ServerEnvironment.ServerEnvironment, { getEnvironmentId }),
-  provide(PeerMcpClient.PeerMcpClient, {}),
+  provide(PeerMcpClient.PeerMcpClient, {
+    call: ({ tool }: { readonly tool: string }) => {
+      peerCalls.push(tool);
+      return Effect.succeed({ threadId: "there", runId: "run:there" });
+    },
+  }),
   provide(PeerLinks.PeerLinks, {}),
   Layer.succeed(WorkflowForge, unavailable),
   provide(ThreadIssueService.ThreadIssueService, {}),
@@ -243,6 +249,9 @@ it.effect("WorkflowAgentThreads enforces fail-closed DispatchPolicy and excludeF
       const fail = (k: string, m: AgentModel, ex?: string) =>
         agents.start(step(k, m, ex)).pipe(Effect.flip);
       yield* agents.start(step("fresh", sol));
+      const linkedLaunch = { ...step("linked", opus), environment: "env-remote" };
+      const linkedSteps = [linkedLaunch, { ...linkedLaunch, thread: "there" }];
+      yield* Effect.forEach(linkedSteps, agents.start);
       yield* fs.writeFileString(policyPath, "{bad");
       assert.include((yield* fail("inv", sol)).reason, "fail-closed");
       assert.lengthOf(launched, 1);
@@ -254,6 +263,8 @@ it.effect("WorkflowAgentThreads enforces fail-closed DispatchPolicy and excludeF
       };
       yield* makePolicyWriter(policyPath)((raw) => editRow(raw, "claude-opus-5-5", editOpus));
       assert.include((yield* fail("o1", opus)).reason, "needs an explicit effort");
+      // The linked environment holds the step to its own policy.
+      yield* Effect.forEach(linkedSteps, agents.start);
       assert.include((yield* fail("s1", solLow)).reason, 'only at reasoningEffort "ultra"');
       yield* agents.start(step("s2", sol));
       assert.deepStrictEqual(
@@ -305,6 +316,13 @@ it.effect("WorkflowAgentThreads enforces fail-closed DispatchPolicy and excludeF
         ],
         [[], [], [["runs", "nodes", "runtimeRequests", "turnItems"]]],
       );
+
+      yield* fs.remove(policyPath);
+      for (const linkedStep of linkedSteps) {
+        assert.include((yield* Effect.flip(agents.start(linkedStep))).reason, "fail-closed");
+      }
+      const reached = ["t3_thread_launch", "t3_thread_send"];
+      assert.deepStrictEqual(peerCalls, [...reached, ...reached]);
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

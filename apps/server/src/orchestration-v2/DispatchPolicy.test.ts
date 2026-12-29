@@ -15,6 +15,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -1263,12 +1264,12 @@ describe("DispatchPolicy", () => {
           assert.strictEqual(yield* kind, "Unconfigured");
           yield* writePolicy();
           assert.strictEqual(yield* kind, "Loaded");
-          yield* reset; // Unseen by this server, which must still latch the file again.
-          assert.strictEqual(yield* kind, "Loaded");
-          yield* fileSystem.remove(policyPath);
-          assert.strictEqual(yield* kind, "MissingAfterConfigured");
+          // A reset no read saw, then a corrupt file with the same size and time as the good one.
+          const { size, mtime } = yield* fileSystem.stat(policyPath);
+          const time = Option.getOrThrow(mtime);
           yield* reset;
-          yield* fileSystem.writeFileString(policyPath, "{bad");
+          yield* fileSystem.writeFileString(policyPath, "x".repeat(Number(size)));
+          yield* fileSystem.utimes(policyPath, time, time);
           assert.strictEqual(yield* kind, "Invalid");
           yield* fileSystem.remove(policyPath);
           assert.strictEqual(yield* kind, "MissingAfterConfigured");
@@ -1277,33 +1278,44 @@ describe("DispatchPolicy", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("fails closed, and remembers nothing, while the latch cannot be confirmed", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const sql = yield* SqlClient.SqlClient;
-      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-policy-latch-" });
-      const policyPath = `${directory}/orchestration-policy.json`;
-      yield* Effect.gen(function* () {
-        const reader = yield* DispatchPolicyReader;
-        const kind = Effect.map(reader.read, (state) => state.kind);
-        assert.strictEqual(yield* sql.withTransaction(kind), "Unconfirmed");
-        assert.strictEqual(yield* kind, "Unconfigured");
+  it.effect(
+    "fails closed while the latch cannot be confirmed, and never forgets a file it saw",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const sql = yield* SqlClient.SqlClient;
+        const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-policy-latch-" });
+        const policyPath = `${directory}/orchestration-policy.json`;
+        yield* Effect.gen(function* () {
+          const reader = yield* DispatchPolicyReader;
+          const kind = Effect.map(reader.read, (state) => state.kind);
+          assert.strictEqual(yield* sql.withTransaction(kind), "Unconfirmed");
+          assert.strictEqual(yield* kind, "Unconfigured");
 
-        yield* makePolicyWriter(policyPath)();
-        yield* sql`PRAGMA query_only = ON`;
-        assert.strictEqual(yield* kind, "Unconfirmed");
-        yield* sql`PRAGMA query_only = OFF`;
-        assert.strictEqual(yield* sql.withTransaction(kind), "Unconfirmed");
-        assert.strictEqual(yield* kind, "Loaded");
+          const writePolicy = makePolicyWriter(policyPath);
+          yield* writePolicy();
+          yield* sql`PRAGMA query_only = ON`;
+          assert.strictEqual(yield* kind, "Unconfirmed");
+          yield* fileSystem.remove(policyPath);
+          assert.strictEqual(yield* kind, "Unconfirmed");
+          yield* sql`PRAGMA query_only = OFF`;
+          assert.strictEqual(yield* kind, "MissingAfterConfigured");
+          yield* sql`DELETE FROM jeongu_dispatch_policy_state`;
+          assert.strictEqual(yield* kind, "Unconfigured");
 
-        yield* fileSystem.remove(policyPath);
-        yield* sql`DROP TABLE jeongu_dispatch_policy_state`;
-        assert.strictEqual(yield* kind, "Unconfirmed");
-      }).pipe(Effect.provide(layerFromPath(policyPath)));
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(Layer.merge(SqlitePersistence.layerMemory, NodeServices.layer)),
-    ),
+          yield* writePolicy();
+          assert.strictEqual(yield* sql.withTransaction(kind), "Unconfirmed");
+          yield* fileSystem.remove(policyPath);
+          assert.strictEqual(yield* kind, "MissingAfterConfigured");
+          yield* writePolicy();
+          assert.strictEqual(yield* kind, "Loaded");
+          yield* sql`DROP TABLE jeongu_dispatch_policy_state`;
+          assert.strictEqual(yield* kind, "Unconfirmed");
+        }).pipe(Effect.provide(layerFromPath(policyPath)));
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.merge(SqlitePersistence.layerMemory, NodeServices.layer)),
+      ),
   );
 
   it("classifies live quota pool states", () => {
