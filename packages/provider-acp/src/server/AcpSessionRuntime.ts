@@ -153,8 +153,8 @@ export interface AcpSessionRuntimeOptions {
   readonly onUndecodableNotification?: EffectAcpClient.AcpClientOptions["onUndecodableNotification"];
   /** Unadvertised model IDs accepted by the config option; the agent validates them. */
   readonly customModels?: ReadonlyArray<string>;
-  /** Revalidated before initializing, opening a session, or dispatching a queued prompt. */
-  readonly beforeDispatch?: Effect.Effect<void, EffectAcpErrors.AcpError>;
+  /** Synchronous guard revalidated atomically at outgoing wire admission for activation and prompts. */
+  readonly beforeDispatch?: () => EffectAcpErrors.AcpError | undefined;
 }
 
 export interface AcpSessionRequestLogEvent {
@@ -627,9 +627,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         ? {}
         : {
             beforeOutgoingRequest: (method: string) =>
-              GATED_DISPATCH_METHODS.has(method)
-                ? (options.beforeDispatch ?? Effect.void)
-                : Effect.void,
+              GATED_DISPATCH_METHODS.has(method) ? options.beforeDispatch?.() : undefined,
           }),
       ...(options.onUndecodableNotification
         ? { onUndecodableNotification: options.onUndecodableNotification }
@@ -1564,7 +1562,8 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             promptDispatchSemaphore.withPermit(
               Effect.gen(function* () {
                 const started = yield* getStartedState;
-                if (options.beforeDispatch) yield* options.beforeDispatch;
+                const refused = options.beforeDispatch?.();
+                if (refused !== undefined) return yield* refused;
                 const requestPayload = {
                   sessionId: started.sessionId,
                   ...payload,

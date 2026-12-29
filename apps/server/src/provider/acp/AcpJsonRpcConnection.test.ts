@@ -227,9 +227,7 @@ describe("AcpSessionRuntime", () => {
             ...mockRuntimeOptions.spawn,
             env: { T3_ACP_REQUEST_LOG_PATH: requestLog },
           },
-          beforeDispatch: Effect.suspend(() =>
-            activationAllowed ? Effect.void : Effect.fail(blocked),
-          ),
+          beforeDispatch: () => (activationAllowed ? undefined : blocked),
           requestLogger: (event) =>
             event.status === "started" && event.method === holdMethod
               ? Deferred.succeed(holdEntered, undefined).pipe(
@@ -284,7 +282,7 @@ describe("AcpSessionRuntime", () => {
             },
           },
           cancelBehavior: "wait-for-prompt",
-          beforeDispatch: Effect.suspend(() => (allowed ? Effect.void : Effect.fail(blocked))),
+          beforeDispatch: () => (allowed ? undefined : blocked),
           requestLogger: (event) =>
             event.status === "started" && event.method === "session/prompt" && holdNextPrompt
               ? Deferred.succeed(promptLogEntered, undefined).pipe(

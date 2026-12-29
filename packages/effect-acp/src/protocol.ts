@@ -116,8 +116,8 @@ export interface AcpPatchedProtocolOptions {
     error: AcpError.AcpError,
   ) => Effect.Effect<void, never>;
   readonly onOutgoingResponse?: (requestId: string) => Effect.Effect<void, never>;
-  /** Runs synchronously right before an outgoing request frame is queued onto the wire. */
-  readonly beforeOutgoingRequest?: (method: string) => Effect.Effect<void, AcpError.AcpError>;
+  /** Synchronous check run in the same unyielding step as outgoing queue insertion and dispatch ack. */
+  readonly beforeOutgoingRequest?: (method: string) => AcpError.AcpError | undefined;
   readonly testHooks?: {
     readonly onOutgoingWriteAdmitted?: () => Effect.Effect<void>;
     readonly onOutgoingWriterExit?: (input: {
@@ -522,43 +522,40 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       if (options.testHooks?.onOutgoingWriteAdmitted !== undefined) {
         yield* options.testHooks.onOutgoingWriteAdmitted();
       }
-      if (method !== undefined && options.beforeOutgoingRequest !== undefined) {
-        yield* options.beforeOutgoingRequest(method);
-      }
-      yield* Queue.offer(outgoing, {
-        payload: encoded,
-        ...(acknowledgement === undefined ? {} : { acknowledgement }),
-      }).pipe(
-        Effect.mapError(
-          (cause) =>
-            new AcpError.AcpTransportError({
-              detail: "Failed to queue an outgoing ACP message",
-              cause,
-            }),
-        ),
-        Effect.filterOrFail(
-          (accepted) => accepted,
-          () =>
-            new AcpError.AcpTransportError({
-              detail: "The ACP output queue was closed before accepting a message",
-              cause: "Output queue closed",
-            }),
-        ),
-        Effect.tapError((error) =>
-          acknowledgement === undefined
-            ? Effect.void
-            : Ref.update(outgoingWriterState, (state) => {
-                const updated = new Set(state.outstandingAcknowledgements);
-                updated.delete(acknowledgement);
-                return { ...state, outstandingAcknowledgements: updated };
-              }).pipe(Effect.andThen(Deferred.fail(acknowledgement, error)), Effect.asVoid),
-        ),
-      );
       const queued = yield* AcpOutgoingQueued;
-      if (queued !== undefined) {
-        for (const signal of Array.isArray(queued) ? queued : [queued]) {
-          yield* Deferred.succeed(signal, undefined);
+      // Confirmation, FIFO insertion, and dispatch acknowledgement share one sync block so
+      // Effect's cooperative scheduler cannot yield or interrupt between them.
+      const offerError = yield* Effect.sync((): AcpError.AcpError | undefined => {
+        if (method !== undefined && options.beforeOutgoingRequest !== undefined) {
+          const refused = options.beforeOutgoingRequest(method);
+          if (refused !== undefined) return refused;
         }
+        const accepted = Queue.offerUnsafe(outgoing, {
+          payload: encoded,
+          ...(acknowledgement === undefined ? {} : { acknowledgement }),
+        });
+        if (!accepted) {
+          return new AcpError.AcpTransportError({
+            detail: "The ACP output queue was closed before accepting a message",
+            cause: "Output queue closed",
+          });
+        }
+        if (queued !== undefined) {
+          for (const signal of Array.isArray(queued) ? queued : [queued]) {
+            Deferred.doneUnsafe(signal, Exit.void);
+          }
+        }
+        return undefined;
+      });
+      if (offerError !== undefined) {
+        if (acknowledgement !== undefined) {
+          yield* Ref.update(outgoingWriterState, (state) => {
+            const updated = new Set(state.outstandingAcknowledgements);
+            updated.delete(acknowledgement);
+            return { ...state, outstandingAcknowledgements: updated };
+          }).pipe(Effect.andThen(Deferred.fail(acknowledgement, offerError)), Effect.asVoid);
+        }
+        return yield* offerError;
       }
       if (acknowledgement !== undefined) {
         yield* Deferred.await(acknowledgement);

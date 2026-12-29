@@ -807,4 +807,85 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
       assert.equal((yield* Deferred.await(termination))._tag, testCase.expected);
     }),
   );
+
+  it.effect("checks confirmation, queues the frame, and settles AcpOutgoingQueued atomically", () =>
+    Effect.gen(function* () {
+      const blocked = new AcpError.AcpTransportError({
+        detail: "Blocked before dispatch.",
+        cause: undefined,
+      });
+      const burnOps = (count: number) =>
+        Effect.gen(function* () {
+          for (let i = 0; i < count; i += 1) {
+            yield* Effect.sync(() => {});
+          }
+        });
+      // Sweep across Effect's default 2048-op cooperative scheduler yield boundary, both with and
+      // without interrupting the prompt fiber after revocation.
+      let sawPrompt = 0;
+      let sawRejected = 0;
+      for (const interruptPrompt of [false, true]) {
+        for (let ops = 1990; ops <= 2060; ops += 1) {
+          const result = yield* Effect.scoped(
+            Effect.gen(function* () {
+              const { stdio, output } = yield* makeInMemoryStdio();
+              let allowed = true;
+              const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+                stdio,
+                terminationError: Effect.never,
+                serverRequestMethods: new Set(),
+                logOutgoing: true,
+                logger: (event) => (event.stage === "raw" ? burnOps(ops) : Effect.void),
+                beforeOutgoingRequest: (method) =>
+                  method === "session/prompt" && !allowed ? blocked : undefined,
+              });
+              const dispatched = yield* Deferred.make<void>();
+              const prompt = yield* transport
+                .request("session/prompt", { sessionId: "s1", prompt: [] })
+                .pipe(
+                  Effect.provideService(AcpProtocol.AcpOutgoingQueued, dispatched),
+                  Effect.forkChild({ startImmediately: true }),
+                );
+              const revoker = yield* Effect.gen(function* () {
+                allowed = false;
+                yield* transport.notify("session/cancel", { sessionId: "s1" });
+                if (interruptPrompt) yield* Fiber.interrupt(prompt);
+              }).pipe(Effect.forkChild({ startImmediately: true }));
+              yield* Fiber.await(revoker);
+              if (interruptPrompt) {
+                yield* Fiber.await(prompt);
+              } else {
+                // Without interrupting, let the prompt either fail or enqueue, then clean up.
+                yield* Effect.yieldNow;
+                yield* Fiber.interrupt(prompt);
+              }
+              // A trailing fence flushes every earlier outgoing frame in FIFO order.
+              yield* transport.notify("_test/fence", {});
+              const methods: Array<string> = [];
+              while (true) {
+                const raw = yield* Queue.take(output);
+                const method = (JSON.parse(raw) as { method: string }).method;
+                if (method === "_test/fence") break;
+                methods.push(method);
+              }
+              return { methods, acked: yield* Deferred.isDone(dispatched) };
+            }),
+          );
+          const promptIndex = result.methods.indexOf("session/prompt");
+          const cancelIndex = result.methods.indexOf("session/cancel");
+          assert.isAtLeast(cancelIndex, 0);
+          if (promptIndex !== -1) {
+            sawPrompt += 1;
+            assert.isTrue(result.acked, `lost dispatch ack at offset=${ops}`);
+            assert.isBelow(promptIndex, cancelIndex, `stale prompt after cancel at offset=${ops}`);
+          } else {
+            sawRejected += 1;
+            assert.isFalse(result.acked, `false dispatch ack without frame at offset=${ops}`);
+          }
+        }
+      }
+      assert.isAbove(sawPrompt, 0);
+      assert.isAbove(sawRejected, 0);
+    }),
+  );
 });

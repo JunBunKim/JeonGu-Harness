@@ -826,11 +826,23 @@ export const AntigravityDriver: ProviderDriver<
         true,
       );
       const { makeAntigravityAcpRuntime } = yield* loadAcpSupport;
-      const requireDocumentsWorkFolderAcp = requireDocumentsWorkFolder.pipe(
-        Effect.mapError(
-          (cause) => new AcpErrors.AcpTransportError({ detail: cause.detail, cause }),
-        ),
-      );
+      const checkDocumentsWorkFolderAcp = () =>
+        documentsWorkFolder() === null
+          ? new AcpErrors.AcpTransportError({
+              detail:
+                "JeonGu could not confirm the Documents work folder setting, so it did not run Antigravity. Restart JeonGu, then retry.",
+              cause: new ProviderSetupError({
+                instanceId,
+                operation: "start",
+                detail:
+                  "JeonGu could not confirm the Documents work folder setting, so it did not run Antigravity. Restart JeonGu, then retry.",
+              }),
+            })
+          : undefined;
+      const requireDocumentsWorkFolderAcp = Effect.suspend(() => {
+        const refused = checkDocumentsWorkFolderAcp();
+        return refused === undefined ? Effect.void : Effect.fail(refused);
+      });
       // Guard before and immediately after spawner.spawn: ChildProcessSpawner performs async
       // cwd/worker/proxy work before OS spawn, so any transition during spawn kills the idle
       // child before AcpSessionRuntime attaches or sends any ACP request.
@@ -856,7 +868,7 @@ export const AntigravityDriver: ProviderDriver<
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,
         authMethod: auth.authMethod,
-        beforeDispatch: requireDocumentsWorkFolderAcp,
+        beforeDispatch: checkDocumentsWorkFolderAcp,
         childProcessSpawner: guardedSpawner,
         spawn,
         profileMcpNames,
