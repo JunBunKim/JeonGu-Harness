@@ -70,11 +70,24 @@ const readWindowsListeners = Effect.fnUntraced(function* (pid: number) {
 });
 
 /** Each 32-bit word of the hex address is little-endian. */
-const decodeProcAddress = (hex: string): string | null => {
-  if (!/^(?:[0-9A-F]{8}|[0-9A-F]{32})$/i.test(hex)) return null;
+const decodeProcAddress = (hex: string): string => {
   const bytes = Buffer.from(hex, "hex").swap32();
   return bytes.length === 4 ? bytes.join(".") : WindowsTcpListeners.formatIpv6Address(bytes);
 };
+
+/** A whole row as the kernel prints it, capturing the local address and port, state and inode. */
+const procTcpRow = (addressDigits: number) => {
+  const address = `[0-9A-F]{${addressDigits}}`;
+  return new RegExp(
+    `^\\s*\\d+:\\s+(${address}):([0-9A-F]{4})\\s+${address}:[0-9A-F]{4}\\s+(0[1-9A-D])` +
+      `(?:\\s+\\S+){5}\\s+(0|[1-9]\\d*)(?:\\s|$)`,
+  );
+};
+
+const PROC_TCP_TABLES = [
+  { path: "/proc/net/tcp", row: procTcpRow(8) },
+  { path: "/proc/net/tcp6", row: procTcpRow(32) },
+];
 
 const readLinuxListeners = Effect.fnUntraced(function* (pid: number) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -92,20 +105,17 @@ const readLinuxListeners = Effect.fnUntraced(function* (pid: number) {
   );
   const inodes = new Set(links.flatMap((link) => /^socket:\[(\d+)\]$/.exec(link)?.[1] ?? []));
   const listeners: Array<TcpListener> = [];
-  for (const path of ["/proc/net/tcp", "/proc/net/tcp6"]) {
-    const [header = "", ...rows] = (yield* fileSystem.readFileString(path)).split("\n");
-    if (!/^\s*sl\s+local_address\s/.test(header)) return null;
-    for (const row of rows) {
-      if (row.trim() === "") continue;
-      const fields = row.trim().split(/\s+/);
-      const inode = fields[9];
-      if (inode === undefined) return null;
-      if (fields[3] !== PROC_TCP_LISTEN || !inodes.has(inode)) continue;
-      const [hexAddress = "", hexPort = ""] = fields[1]!.split(":");
-      const address = decodeProcAddress(hexAddress);
+  for (const { path, row } of PROC_TCP_TABLES) {
+    const [header = "", ...lines] = (yield* fileSystem.readFileString(path)).split("\n");
+    // Every row ends its line, so text after the last line break is a row that was cut off.
+    if (!/^\s*sl\s+local_address\s/.test(header) || lines.pop() !== "") return null;
+    for (const line of lines) {
+      const [, address, hexPort, state, inode] = row.exec(line) ?? [];
+      if (address === undefined || hexPort === undefined || inode === undefined) return null;
+      if (state !== PROC_TCP_LISTEN || !inodes.has(inode)) continue;
       const port = Number.parseInt(hexPort, 16);
-      if (address === null || !(port > 0)) return null;
-      listeners.push({ address, port });
+      if (port === 0) return null;
+      listeners.push({ address: decodeProcAddress(address), port });
     }
   }
   return listeners;
@@ -125,10 +135,10 @@ const readMacListeners = Effect.fnUntraced(function* (pid: number) {
   for (const line of result.stdout.split("\n")) {
     if (line.startsWith("p") && line !== `p${pid}`) return null;
     if (line.startsWith("f")) files += 1;
-    if (!line.startsWith("n")) continue;
-    const [, host = "", portText] = /^n(.+):(\d+)(?: \(LISTEN\))?$/.exec(line) ?? [];
+    if (line === "" || /^[pcf]/.test(line)) continue;
+    const [, host = "", portText] = /^n(.+):([1-9]\d{0,4})(?: \(LISTEN\))?$/.exec(line) ?? [];
     const address = host === "*" ? host : WindowsTcpListeners.normalizeIpAddress(host);
-    if (address === null || portText === undefined) return null;
+    if (address === null || portText === undefined || Number(portText) > 65535) return null;
     listeners.push({ address, port: Number(portText) });
   }
   return files > listeners.length ? null : listeners;
@@ -278,7 +288,7 @@ const linuxTreeReader: ProcessTreeReader = {
           Effect.map((raw) => {
             const entries = raw.split("\0").filter((entry) => entry !== "");
             // A program that sets its own title can write over its environment.
-            const complete = entries.every((entry) => entry.includes("="));
+            const complete = raw.endsWith("\0") && entries.every((entry) => entry.includes("="));
             return [pid, environmentNames(variableNames(entries), complete)] as const;
           }),
           Effect.orElseSucceed(() => [pid, environmentNames(new Set(), false)] as const),
@@ -360,7 +370,11 @@ const macTreeReader: ProcessTreeReader = {
       const command = commands.get(pid);
       if (command === undefined || !line.startsWith(command)) continue;
       const environment = line.slice(command.length);
-      const complete = /^\s/.test(environment) && variableNames(environment.split(/\s+/)).size > 0;
+      // Arguments can change between the two calls, so what was added must also start with a
+      // variable and hold `PATH` to be an environment.
+      const complete =
+        /^\s+[A-Za-z_]\w*=/.test(environment) &&
+        variableNames(environment.split(/\s+/)).has("PATH");
       // As in `macNames`, a renamed process can show variables among its arguments.
       names.set(pid, environmentNames(variableNames(line.split(/\s+/)), complete));
     }

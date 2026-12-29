@@ -99,11 +99,11 @@ it.effect("requires a readable, loopback-only listener list that has the expecte
 );
 
 describe("queryPidTcpListeners", () => {
-  const row = (address: string, inode: number, state = "0A") =>
-    `   0: ${address} 00000000:0000 ${state} 00000000:00000000 00:00000000 00000000  1000        0 ${inode} 1\n`;
+  const row = (address: string, inode: number | string, state = "0A") =>
+    `   0: ${address} ${address.replace(/[^:]/g, "0")} ${state} 00000000:00000000 00:00000000 00000000  1000        0 ${inode} 1\n`;
   const header = "  sl  local_address rem_address   st tx_queue rx_queue\n";
   const fds = { "0": "/dev/null", "3": "socket:[1]", "4": "socket:[2]", "5": "socket:[3]" };
-  const tcp = header + row("0501A8C0:0050", 1) + row("00000000:0051", 2) + row("0100007F:1", 99);
+  const tcp = header + row("0501A8C0:0050", 1) + row("00000000:0051", 2) + row("0100007F:0001", 99);
   const tcp6 =
     header +
     row(`${"0".repeat(32)}:0052`, 3) +
@@ -125,6 +125,50 @@ describe("queryPidTcpListeners", () => {
       expect(yield* reasonOf(query).pipe(Effect.provide(host("freebsd")))).toBe(
         "unsupported-platform",
       );
+    }),
+  );
+
+  it.effect("refuses Linux and macOS rows it cannot read in full (strict framing)", () =>
+    Effect.gen(function* () {
+      const local = row("0100007F:0050", 1);
+      const queryLinux = (extra: string) =>
+        reasonOf(ProcessInspection.queryPidTcpListeners(7)).pipe(
+          Effect.provide(
+            host("linux", {
+              files: { "/proc/net/tcp": header + local + extra, "/proc/net/tcp6": header },
+              fds,
+            }),
+          ),
+        );
+      const lan = "0501A8C0:0051";
+      expect(yield* queryLinux(row(lan, 0, "01"))).toBe("passed");
+      const malformed = {
+        inode: row(lan, "?"),
+        state: row(lan, 2, "??"),
+        "lowercase state": row(lan, 2, "0a"),
+        "short address": row("01A8C0:0051", 2),
+        "address of the other family": row(`${"0".repeat(32)}:0051`, 2),
+        port: row("0501A8C0:51", 2),
+        "remote address": row(lan, 2).replace("00000000:0000", "????????:0000"),
+        slot: row(lan, 2).replace("0:", "?:"),
+        "cut inside the inode": row(lan, 25).slice(0, -4),
+      };
+      for (const [name, extra] of Object.entries(malformed)) {
+        expect.soft(yield* queryLinux(extra), name).toBe("listeners-unreadable");
+      }
+      for (const line of [
+        "n127.0.0.1:0",
+        "n127.0.0.1:65536",
+        "n127.0.0.1:080",
+        "?192.168.1.5:81",
+      ]) {
+        const run = () =>
+          `p7\ncnode\nf1\nn127.0.0.1:80\n${line.startsWith("n") ? "f2\n" : ""}${line}\n`;
+        const reason = yield* reasonOf(ProcessInspection.queryPidTcpListeners(7)).pipe(
+          Effect.provide(host("darwin", { run })),
+        );
+        expect.soft(reason, line).toBe("listeners-unreadable");
+      }
     }),
   );
 
@@ -367,7 +411,7 @@ describe("scanProcessTreeForbiddenEnv", () => {
         "environment-unreadable",
       );
       expect(yield* scanMac({ ps: ["node app.js", "node app.js PATH=/bin"] })).toBe("passed");
-      expect(yield* scanMac({ ps: ["node app.js", "node app.js A=1 GH_TOKEN=x"] })).toBe(
+      expect(yield* scanMac({ ps: ["node app.js", "node app.js PATH=/bin GH_TOKEN=x"] })).toBe(
         "forbidden-variable",
       );
       expect(yield* scanMac({ ps: ["node A=1", "node A=1"] })).toBe("environment-unreadable");
@@ -420,6 +464,35 @@ describe("scanProcessTreeForbiddenEnv", () => {
       for (const [name, kernel] of Object.entries(unproven)) {
         expect.soft(yield* scanMac({ kernel }), name).toBe("environment-unreadable");
       }
+    }),
+  );
+
+  it.effect("refuses arguments and cut environments offered as whole ones (strict framing)", () =>
+    Effect.gen(function* () {
+      const real = "node server.js HOME=/Users/x PATH=/usr/bin";
+      expect(yield* scanMac({ ps: ["node server.js", real] })).toBe("passed");
+      // The process changed its arguments between the two `ps` calls.
+      for (const line of [
+        "node worker --job=1",
+        "node worker PATH=/bin",
+        "node --job=1 PATH=/bin",
+      ]) {
+        expect.soft(yield* scanMac({ ps: ["node", line] }), line).toBe("environment-unreadable");
+      }
+      const scanLinux = (environ: string) =>
+        reasonOf(ProcessInspection.scanProcessTreeForbiddenEnv({ rootPid: 1 })).pipe(
+          Effect.provide(
+            host("linux", {
+              files: {
+                "/proc/1/stat": `1 (node) S 0 ${"0 ".repeat(15)}1 0 100 0\n`,
+                "/proc/1/environ": environ,
+              },
+              fds: { "1": "" },
+            }),
+          ),
+        );
+      expect(yield* scanLinux("HOME=/\0PATH=/bin\0")).toBe("passed");
+      expect.soft(yield* scanLinux("HOME=/\0PATH=/b"), "cut").toBe("environment-unreadable");
     }),
   );
 });
