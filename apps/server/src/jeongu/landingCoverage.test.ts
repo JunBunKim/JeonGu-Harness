@@ -19,6 +19,7 @@ interface Commit {
   readonly merge?: string;
   readonly files: Readonly<Record<string, string>>;
   readonly mode?: "100755";
+  readonly at?: number;
   /** The commit in the way when it is not this one, and the reason. */
   readonly lands?: true | string | readonly [commit: string, reason: string];
 }
@@ -30,6 +31,8 @@ const change = { "a.txt": lines("New York", "end"), "one.bin": "\0one", "two.bin
 const onMain = { ...change, "a.txt": lines("New York", "new end") };
 const file = (name: string) => ({ from: "main", files: { [`${name}.txt`]: name } });
 const NONE = "no accepted review";
+/** Enough to push older records out of an answer that reads only the newest tasks. */
+const TASKS = 10_000;
 const steps = Array.from({ length: 200 }, (_, index) => `step${index}`);
 
 const history: Readonly<Record<string, Commit>> = {
@@ -41,14 +44,20 @@ const history: Readonly<Record<string, Commit>> = {
   copiedStack: { from: "copied", files: { "c.txt": "c" }, lands: true },
   early: { from: "root", files: { "d.txt": "draft" }, lands: "REJECT" },
   late: { from: "early", files: { "d.txt": "d" }, lands: true },
-  rebasedEarly: { from: "main", files: { "d.txt": "other draft" }, lands: NONE },
+  otherEarly: { from: "main", files: { "d.txt": "draft" }, lands: "REJECT" },
+  onlyLate: { from: "otherEarly", files: { "d.txt": "d" }, lands: ["otherEarly", "REJECT"] },
+  rebasedEarly: { from: "main", files: { "d.txt": "draft" }, lands: "REJECT" },
   rebasedLate: { from: "rebasedEarly", files: { "d.txt": "d" }, lands: true },
   mergedWithMain: { from: "main", merge: "accepted", files: onMain, lands: true },
   merged: { from: "mergedWithMain", merge: "late", files: { "d.txt": "d" }, lands: true },
+  rejectedMerge: { from: "main", merge: "accepted", files: onMain, lands: "REJECT" },
   unreviewed: { ...file("unreviewed"), lands: NONE },
   asked: { ...file("asked"), lands: "ACCEPT WITH CHANGES" },
   takenBack: { ...file("taken back"), lands: "REJECT" },
   takenBackCopy: { ...file("taken back"), lands: "REJECT" },
+  prunedCopy: { ...file("same as before pruned"), lands: "REJECT" },
+  beforePruned: { ...file("same as before pruned"), lands: true },
+  unreadable: { ...file("unreadable"), lands: NONE },
   overlapping: { ...file("overlapping"), lands: "verdicts in no clear order" },
   clockWentBack: { ...file("clock"), lands: "verdicts in no clear order" },
   spaced: { from: "main", files: { ...onMain, "a.txt": lines("NewYork", "new end") }, lands: NONE },
@@ -77,8 +86,13 @@ const history: Readonly<Record<string, Commit>> = {
   imitated: { ...file("imitated"), lands: NONE },
   unfinished: { ...file("unfinished"), lands: NONE },
   elsewhere: { ...file("elsewhere"), lands: NONE },
-  crowded: file("crowded"),
-  ...Object.fromEntries(steps.map((name) => [name, file(name)])),
+  unplaced: { ...file("unplaced"), lands: "REJECT" },
+  beforeDeleted: { ...file("before deleted"), lands: "a deleted review" },
+  oldMerge: { from: "main", merge: "accepted", files: onMain, at: -1, lands: "a deleted review" },
+  ...Object.fromEntries(
+    steps.map((name, index) => [name, { ...file(name), from: steps[index - 1] ?? "main" }]),
+  ),
+  crowded: { from: steps.at(-1)!, files: { "crowded.txt": "" } },
 };
 
 const git = (cwd: string, args: ReadonlyArray<string>, input = "") =>
@@ -93,15 +107,17 @@ function build(folder: string, commits: typeof history) {
   NodeFS.mkdirSync(folder);
   git(folder, ["init", "--quiet"]);
   const data = (text: string) => `data ${text.length}\n${text}\n`;
-  const stream = Object.entries(commits).map(([name, { from, merge, files, mode = "100644" }]) =>
-    [
-      `commit refs/heads/${name}\ncommitter Test <test@example.com> 1700000000 +0000\n`,
+  const stream = Object.entries(commits).map(([name, commit]) => {
+    const { from, merge, files, mode = "100644", at = 1 } = commit;
+    const seconds = Date.parse("2026-12-28T10:00:00Z") / 1_000 + at * 60;
+    return [
+      `commit refs/heads/${name}\ncommitter Test <test@example.com> ${seconds} +0000\n`,
       data(name),
       from === undefined ? "" : `from refs/heads/${from}\n`,
       merge === undefined ? "" : `merge refs/heads/${merge}\n`,
       ...Object.entries(files).map(([path, text]) => `M ${mode} inline ${path}\n${data(text)}`),
-    ].join(""),
-  );
+    ].join("");
+  });
   git(folder, ["fast-import", "--quiet"], stream.join(""));
   const names = Object.keys(commits);
   const ids = git(folder, ["rev-parse", ...names]).split("\n");
@@ -117,20 +133,32 @@ interface Task {
   readonly openWork?: string;
   readonly deleted?: true;
 }
-const brief = (base: string, head: string) =>
-  `BRIEF_SOURCE: server-assembled\nWORKTREE: C:/gone\nBASE_SHA: ${base}\nHEAD_SHA: ${head}\nFINISH_LINE_PATH: C:/f.md\n\nReview it.`;
+const RECORDED = "C:/recorded and gone";
+const brief = (base: string, head: string, checkout: string) =>
+  `BRIEF_SOURCE: server-assembled\nWORKTREE: ${checkout}\nBASE_SHA: ${base}\nHEAD_SHA: ${head}\nFINISH_LINE_PATH: C:/f.md\n\nReview it.`;
 const minute = (at: number | null) => (at === null ? null : `2026-12-28T10:0${at}:00.000Z`);
 
-/** Stores a child thread with its tasks: the one that started it, then what it was sent later. */
-const store = Effect.fnUntraced(function* (...tasks: ReadonlyArray<Task>) {
+const storeThread = Effect.fnUntraced(function* (
+  id: string,
+  project: string,
+  worktreePath: string | null,
+  deletedAt: string | null,
+) {
   const sql = yield* SqlClient.SqlClient;
-  const [{ id: child }] = (yield* sql<{ readonly id: string }>`
-    INSERT INTO orchestration_v2_projection_threads
-      (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at,
-        updated_at, deleted_at, payload_json)
-    SELECT 'child' || COUNT(*), '', '', '', '', '', '', '', ${tasks[0]!.deleted ? "x" : null},
-      json_object('forkedFrom', json_object('nodeId', 'child' || COUNT(*) || ':0'))
-    FROM orchestration_v2_projection_threads RETURNING thread_id AS id`) as [{ id: string }];
+  const forkedFrom = { type: "node", nodeId: `${id}:0` };
+  yield* sql`INSERT INTO orchestration_v2_projection_threads
+    (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at,
+      updated_at, deleted_at, payload_json)
+    VALUES (${id}, ${project}, '', '', '', '', ${minute(0)}, '', ${deletedAt},
+      ${JSON.stringify({ worktreePath, forkedFrom, lineage: { delegatedRole: "review" } })})`;
+});
+
+let children = 0;
+/** Stores a child thread with its tasks: the one that started it, then what it was sent later. */
+const store = Effect.fnUntraced(function* (project: string, ...tasks: ReadonlyArray<Task>) {
+  const sql = yield* SqlClient.SqlClient;
+  const child = `thread:delegated-task:${children++}`;
+  yield* storeThread(child, project, null, tasks[0]!.deleted ? minute(9) : null);
   for (const [index, { prompt, result, at, status, origin, openWork }] of tasks.entries()) {
     const payload = JSON.stringify({ prompt, result, outstandingWork: { state: openWork } });
     yield* sql`INSERT INTO orchestration_v2_projection_subagents
@@ -162,25 +190,67 @@ const make = Effect.gen(function* () {
   NodeFS.writeFileSync(NodePath.join(repo, ".git", "info", "attributes"), "* merge=mine\n");
   const linked = NodePath.join(root, "linked");
   git(repo, ["worktree", "add", "--quiet", "--detach", linked, id("main")]);
+  // Another repository that holds the very same commits.
+  const twin = NodePath.join(root, "twin");
+  assert.strictEqual(build(twin, history)("elsewhere"), id("elsewhere"));
+
+  const sql = yield* SqlClient.SqlClient;
+  for (const [project, folder] of [
+    ["here", repo],
+    ["there", twin],
+  ] as const) {
+    yield* sql`INSERT INTO projection_projects
+      (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+      VALUES (${project}, '', ${folder}, '[]', '', '')`;
+    yield* storeThread(`worker ${project}`, project, `${RECORDED} ${project}`, null);
+  }
+  // A finished review whose record went with the thread that asked for it.
+  yield* storeThread("thread:delegated-task:deleted", "here", null, minute(9));
+  yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
+    (provider_turn_id, thread_id, provider_thread_id, node_id, ordinal, status, completed_at,
+      payload_json)
+    VALUES ('', 'thread:delegated-task:deleted', '', '', 0, '', ${minute(0)}, '{}')`;
+  // More ordinary tasks than any answer should have to read.
+  yield* sql`INSERT INTO orchestration_v2_projection_subagents
+    (subagent_id, thread_id, parent_node_id, provider, child_thread_id, origin, status, started_at,
+      completed_at, updated_at, payload_json)
+    WITH RECURSIVE task(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM task WHERE n < ${TASKS})
+    SELECT 'task' || n, '', '', '', 'task' || n, 'app_owned', 'completed', ${minute(3)},
+      ${minute(3)}, '', '{"prompt":"Build it.","result":"Done."}' FROM task`;
 
   const ACCEPT = { result: "Fine.\n\nVERDICT: ACCEPT", at: [1, 2] } as const;
   const REJECT = { result: "No.\n\nVERDICT: REJECT", at: [1, 2] } as const;
-  const later = { at: [3, 4] } as const;
-  const review = (from: string, to: string, first: Omit<Task, "prompt">, next?: typeof first) =>
-    store(
-      { ...first, prompt: brief(id(from), id(to)) },
-      ...(next === undefined ? [] : [{ ...next, prompt: "Look again." }]),
-    );
+  const later = { at: [4, 5] } as const;
+  const reviewIn =
+    (project: string, checkout: string) =>
+    (from: string, to: string, first: Omit<Task, "prompt">, next?: typeof first) =>
+      store(
+        project,
+        { ...first, prompt: brief(id(from), id(to), checkout) },
+        ...(next === undefined ? [] : [{ ...next, prompt: "Look again." }]),
+      );
+  const review = reviewIn("here", `${RECORDED} here`);
   yield* review("root", "accepted", REJECT);
-  yield* review("root", "accepted", { ...ACCEPT, ...later });
+  yield* reviewIn("here", linked)("root", "accepted", { ...ACCEPT, ...later });
   yield* review("root", "stacked", REJECT);
   yield* review("accepted", "stacked", { ...ACCEPT, ...later });
+  yield* reviewIn("there", twin)("accepted", "stacked", { ...REJECT, at: [6, 7] });
   yield* review("root", "early", REJECT);
-  yield* review("root", "late", ACCEPT);
+  yield* review("root", "late", { ...ACCEPT, ...later });
+  yield* review("otherEarly", "onlyLate", ACCEPT);
+  yield* review("main", "rejectedMerge", REJECT);
   const asked = { ...REJECT, result: "VERDICT: ACCEPT WITH CHANGES" };
   yield* review("main", "asked", asked, { ...ACCEPT, ...later });
-  yield* review("main", "takenBack", ACCEPT);
-  yield* review("main", "takenBack", { ...REJECT, ...later });
+  yield* review("main", "takenBack", ACCEPT, { ...REJECT, ...later });
+  // A refused change Git has since pruned may be what a copy of an older acceptance copies.
+  yield* review("main", "beforePruned", ACCEPT);
+  yield* store("here", {
+    ...REJECT,
+    at: [3, 3],
+    prompt: brief("1".repeat(40), "2".repeat(40), linked),
+  });
+  yield* review("main", "unreadable", ACCEPT);
+  yield* review("main", "unreadable", { result: "VERDICT: REJECT.", ...later });
   yield* review("main", "overlapping", { ...REJECT, at: [1, 3] });
   yield* review("main", "overlapping", { ...ACCEPT, at: [2, 4] });
   yield* review("main", "clockWentBack", { ...REJECT, at: [2, 1] });
@@ -192,18 +262,19 @@ const make = Effect.gen(function* () {
   yield* review("main", "unfinished", { ...ACCEPT, status: "failed" });
   yield* review("main", "unfinished", { ...ACCEPT, openWork: "failed" });
   yield* review("main", "unfinished", { ...ACCEPT, deleted: true });
-
-  const prompt = brief(id("main"), id("imitated"));
-  yield* store({ ...ACCEPT, prompt: `Check this.\n${prompt}` });
-  yield* store({ ...REJECT, result: "Built.", prompt: "Build it." }, { ...ACCEPT, prompt });
-  yield* store({ ...ACCEPT, prompt, origin: "provider_native" });
-  yield* store({ ...ACCEPT, prompt, result: `\`\`\`\n${ACCEPT.result}\n\`\`\`` });
-  const other = build(NodePath.join(root, "other"), {
-    main: { files: { "b.txt": "b" } },
-    elsewhere: history.elsewhere!,
-  });
-  yield* store({ ...ACCEPT, prompt: brief(other("main"), other("elsewhere")) });
+  yield* reviewIn("there", twin)("main", "elsewhere", ACCEPT);
+  yield* reviewIn("there", `${RECORDED} there`)("main", "elsewhere", ACCEPT);
+  yield* reviewIn("here", "C:/never recorded")("main", "elsewhere", ACCEPT);
+  yield* review("main", "unplaced", ACCEPT);
+  yield* reviewIn("here", "C:/never recorded")("main", "unplaced", { ...REJECT, ...later });
+  yield* review("main", "beforeDeleted", { ...ACCEPT, at: [0, 0] });
   for (const step of steps) yield* review(step, "crowded", ACCEPT);
+
+  const prompt = brief(id("main"), id("imitated"), linked);
+  yield* store("here", { ...ACCEPT, prompt: `Check this.\n${prompt}` });
+  yield* store("here", { ...REJECT, result: "Built.", prompt: "Build it." }, { ...ACCEPT, prompt });
+  yield* store("here", { ...ACCEPT, prompt, origin: "provider_native" });
+  yield* store("here", { ...ACCEPT, prompt, result: `\`\`\`\n${ACCEPT.result}\n\`\`\`` });
 
   const files = () => NodeFS.readdirSync(root, { recursive: true, encoding: "utf8" });
   return Fixture.of({ repo: linked, id, files });
@@ -222,11 +293,12 @@ it.layer(layer, { concurrent: true })("findLandingBlockers", (it) => {
     Effect.gen(function* () {
       const { repo, id, files } = yield* Fixture;
       const before = files();
-      const blockers: ReadonlyArray<readonly [string, string]> =
+      const expected: ReadonlyArray<readonly [string, string]> =
         lands === true ? [] : typeof lands === "string" ? [[tip, lands]] : [lands];
+      const blockers = yield* findLandingBlockers({ repo, mainSha: id("main"), tipSha: id(tip) });
       assert.deepStrictEqual(
-        yield* findLandingBlockers({ repo, mainSha: id("main"), tipSha: id(tip) }),
-        blockers.map(([commit, reason]) => ({ commit: id(commit), reason })),
+        blockers.map(({ commit, reason }) => [commit, reason]),
+        expected.map(([commit, reason]) => [id(commit), reason]),
       );
       assert.deepStrictEqual(files(), before);
     }),
