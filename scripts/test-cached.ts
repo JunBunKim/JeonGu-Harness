@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeReadline from "node:readline";
 import * as NodeUtil from "node:util";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -10,7 +11,13 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
-import { matchesTestPath, readRunSummary } from "./lib/cached-tests.ts";
+import {
+  matchesTestPath,
+  readCachedTests,
+  readRunSummary,
+  settledTasks,
+  testReport,
+} from "./lib/cached-tests.ts";
 import { shardedTestFiles } from "./lib/sharded-tests.ts";
 import { enterWorkload } from "./lib/windows-workload.ts";
 
@@ -78,56 +85,120 @@ if (files.length === 0 || unmatched.length > 0) {
   console.error(`No test files matched ${unmatched.join(", ")}`.trimEnd());
   process.exit(values.shard ? 0 : 1);
 }
+const failed: Array<string> = [];
+let pending = files;
+// Also covers a refused start and the low-memory watchdog's process.exit(). check:changed prints a
+// step's stderr after its stdout, so only stderr puts this last there.
+process.once("exit", () => {
+  if (failed.length + pending.length > 0) NodeFS.writeSync(2, `\n${testReport(failed, pending)}\n`);
+});
+// Node prints an uncaught error after the exit handlers, which would put it below the report.
+process.once("uncaughtException", (error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
 // The cached tasks start in their package folders, where the test config does not queue them itself.
 const budget = await enterWorkload("test");
 budget?.begin("vitest", files);
 console.log(
   `Cached tests: ${files.length} files, ${groupSize} per task, concurrency ${concurrency}`,
 );
-const run = NodeCrypto.randomBytes(16).toString("hex");
-const request = JSON.stringify({
-  run,
-  files,
-  groupSize,
-  uncached: values.fresh ? files : values.uncached.map(repoPath),
-});
-function runCachedTests(requestFile: string) {
-  const env = { ...process.env, T3_CACHED_TESTS_FILE: requestFile };
-  const started = performance.now();
-  const result = NodeChildProcess.spawnSync(
-    process.execPath,
-    [vp, "run", "--concurrency-limit", String(concurrency), "test-cache"],
-    {
+const taskLabel = /^(?:\u001b\[\d+m)*\[\S+#(test-cache[:\w]*)\](?:\u001b\[\d+m)* /;
+const failedPath = /^ FAIL .*?(\S+\.(?:test|spec|story)\.[cm]?[jt]sx?)(?:\s|$)/;
+async function runTasks(env: NodeJS.ProcessEnv, taskFiles: Map<string, Array<string>>) {
+  const log = concurrency === 1 ? "interleaved" : "labeled";
+  const args = [vp, "run", "--concurrency-limit", String(concurrency), "--log", log, "test-cache"];
+  const printedFailed = new Set<string>();
+  // One at a time, vp kills no running task, so its output is not needed to tell failures apart.
+  if (concurrency === 1) {
+    const result = NodeChildProcess.spawnSync(process.execPath, args, {
       cwd: root,
       env,
       stdio: "inherit",
-    },
-  );
-  if (result.error) throw result.error;
-  const cacheRunMs = performance.now() - started;
-  process.exitCode = result.status ?? 1;
-  if (verifyHits > 0) {
-    const cacheRoot =
-      process.env.VITE_CACHE_PATH || NodePath.join(root, "node_modules/.vite/task-cache");
+    });
+    if (result.error) console.error(result.error);
+    return { status: result.status, printedFailed };
+  }
+  const child = NodeChildProcess.spawn(process.execPath, args, {
+    cwd: root,
+    env,
+    stdio: ["inherit", "pipe", "pipe"],
+  });
+  // Drops the labels again: GitHub reads its `::error` commands only at the start of a line.
+  const relay = (input: NodeJS.ReadableStream, output: NodeJS.WritableStream) =>
+    NodeReadline.createInterface({ input, crlfDelay: Infinity }).on("line", (line) => {
+      const [label = "", task = ""] = taskLabel.exec(line) ?? [];
+      const text = line.slice(label.length);
+      const path = failedPath.exec(NodeUtil.stripVTControlCharacters(text))?.[1];
+      if (path && taskFiles.get(task)?.some((file) => file.endsWith(path))) printedFailed.add(task);
+      output.write(`${text}\n`);
+    });
+  relay(child.stdout, process.stdout);
+  relay(child.stderr, process.stderr);
+  const status = await new Promise<number | null>((resolve) => {
+    child.once("error", (error) => {
+      console.error(error);
+      resolve(null);
+    });
+    child.once("close", resolve);
+  });
+  return { status, printedFailed };
+}
+async function runCachedTests(requestFile: string) {
+  const env = { ...process.env, T3_CACHED_TESTS_FILE: requestFile };
+  const cacheRoot =
+    process.env.VITE_CACHE_PATH || NodePath.join(root, "node_modules/.vite/task-cache");
+  const uncached = values.fresh ? files : values.uncached.map(repoPath);
+  const started = performance.now();
+  const passed: ReturnType<typeof settledTasks>["passed"] = [];
+  const describeFailure = (group: Array<string>) =>
+    group.length === 1 ? group[0]! : `one or more of ${group.join(", ")}`;
+  let taskFiles = new Map<string, Array<string>>();
+  let status = 0;
+  // `vp run` cannot continue past a failure, so each pass runs what the one before it left.
+  while (pending.length > 0) {
+    const run = NodeCrypto.randomBytes(16).toString("hex");
+    NodeFS.writeFileSync(requestFile, JSON.stringify({ run, files: pending, groupSize, uncached }));
+    ({ taskFiles } = readCachedTests(requestFile));
+    const result = await runTasks(env, taskFiles);
+    status ||= result.status ?? 1;
     const summary = readRunSummary(cacheRoot, run);
     if (!summary) {
       console.error(`No task summary from this run in ${cacheRoot}`);
-      process.exitCode ||= 1;
+      break;
     }
+    const settled = settledTasks(summary, result.printedFailed);
+    passed.push(...settled.passed);
+    const failures = settled.failed.flatMap((task) => {
+      const group = taskFiles.get(task.task_name);
+      return group ? [group] : [];
+    });
+    failed.push(...failures.map(describeFailure));
+    const done = new Set([
+      ...settled.passed.flatMap((task) => taskFiles.get(task.task_name) ?? []),
+      ...failures.flat(),
+    ]);
+    pending = pending.filter((file) => !done.has(file));
+    if (result.status === 0 || done.size === 0) break;
+    if (pending.length > 0) console.log(`Continuing with the other ${pending.length} test files`);
+  }
+  if (pending.length > 0) status ||= 1;
+  const cacheRunMs = performance.now() - started;
+  if (verifyHits > 0) {
     const rank = (task: string) =>
       NodeCrypto.createHash("sha256")
         .update(
           `${process.env.GITHUB_RUN_ID || "local"}:${process.env.GITHUB_RUN_ATTEMPT || "1"}:${task}`,
         )
         .digest("hex");
-    const hits = (summary?.tasks ?? []).filter((task) => task.result.CacheHit);
+    const hits = passed.filter((task) => task.result.CacheHit);
     const verify = hits
       .map((task) => ({ task, rank: rank(task.task_name) }))
       .sort((a, b) => a.rank.localeCompare(b.rank))
       .slice(0, verifyHits)
       .map((entry) => entry.task);
     const verification: Array<{ task: string; exitCode: number; durationMs: number }> = [];
-    if (result.status === 0) {
+    if (status === 0) {
       for (const task of verify) {
         console.log(`Verifying cached result without cache: ${task.task_name}`);
         const start = performance.now();
@@ -142,7 +213,10 @@ function runCachedTests(requestFile: string) {
           exitCode: audit.status ?? 1,
           durationMs: performance.now() - start,
         });
-        if (audit.status !== 0) process.exitCode = audit.status ?? 1;
+        if (audit.status !== 0) {
+          status = audit.status ?? 1;
+          failed.push(describeFailure(taskFiles.get(task.task_name)!));
+        }
       }
     }
     if (process.env.GITHUB_STEP_SUMMARY) {
@@ -159,6 +233,7 @@ function runCachedTests(requestFile: string) {
       );
     }
   }
+  process.exitCode = status;
 }
 
 // Hit verification re-reads the request through vite.config.ts, so the directory outlives the first run.
@@ -169,6 +244,5 @@ await Effect.gen(function* () {
     yield* fs.makeTempDirectoryScoped({ prefix: "t3-cached-tests-" }),
     "request.json",
   );
-  yield* fs.writeFileString(requestFile, request);
-  runCachedTests(requestFile);
+  yield* Effect.promise(() => runCachedTests(requestFile));
 }).pipe(Effect.scoped, Effect.provide(NodeServices.layer), Effect.runPromise);

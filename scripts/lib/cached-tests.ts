@@ -20,7 +20,10 @@ interface TaskRunSummary {
   tasks: Array<{
     task_name: string;
     command: string;
-    result: { CacheHit?: { source: string; saved_duration_ms: number } };
+    result: {
+      CacheHit?: { source: string; saved_duration_ms: number };
+      Spawned?: { outcome: { Success?: { NotUpdated?: unknown } } };
+    };
   }>;
 }
 
@@ -69,6 +72,30 @@ export function readRunSummary(cacheRoot: string, run: string): TaskRunSummary |
   }
 }
 
+/** The tasks that need no other pass. */
+export function settledTasks({ tasks }: TaskRunSummary, printedFailed: ReadonlySet<string>) {
+  // vp may stop a task that passed before it stores the result, which the next command would repeat.
+  const passed = tasks.filter(({ result: { CacheHit, Spawned } }) => {
+    const success = Spawned?.outcome.Success;
+    return CacheHit || (success && success.NotUpdated !== "Cancelled");
+  });
+  // After one task fails, vp starts no other and kills the running ones, which it records as failed
+  // too. It lists tasks as they finish, so the first failure is the task's own. A later one counts
+  // only if Vitest had already printed it.
+  const failed = tasks
+    .filter(({ result }) => !result.CacheHit && !result.Spawned?.outcome.Success)
+    .filter((task, index) => index === 0 || printedFailed.has(task.task_name));
+  return { passed, failed };
+}
+
+export const testReportHeader = "Test files that did not pass:";
+export const testReport = (failed: ReadonlyArray<string>, missing: ReadonlyArray<string>) =>
+  [
+    testReportHeader,
+    ...failed.map((file) => `  failed: ${file}`),
+    ...missing.map((file) => `  no result (never ran, or was stopped): ${file}`),
+  ].join("\n");
+
 export function matchesTestPath(file: string, filters: Array<string>) {
   return (
     filters.length === 0 ||
@@ -100,11 +127,10 @@ const rootConfigTestPackages = new Set([
 
 // The request arrives as a file because Linux caps one environment string at 128 KiB, which the
 // checkout's full test list nearly fills.
-export function cachedTestTasks(
-  requestFile: string | undefined,
+export function readCachedTests(
+  requestFile: string,
   root = NodePath.resolve(import.meta.dirname, "../.."),
-): Record<string, CachedTestTask> {
-  if (!requestFile) return {};
+) {
   const request: unknown = JSON.parse(NodeFS.readFileSync(requestFile, "utf8"));
   if (
     typeof request !== "object" ||
@@ -138,6 +164,7 @@ export function cachedTestTasks(
     files.push(file);
   }
   const tasks: Record<string, CachedTestTask> = {};
+  const taskFiles = new Map<string, Array<string>>();
   const sorted = [...new Set(files)].sort();
   const packages = new Map<string, Array<string>>();
   const owners = new Map<string, string>();
@@ -185,6 +212,7 @@ export function cachedTestTasks(
     for (const group of groups) {
       const key = NodeCrypto.createHash("sha256").update(group.join("\0")).digest("hex");
       const cached = !uncached.includes(group[0]!);
+      taskFiles.set(`test-cache:${key}`, group);
       tasks[`test-cache:${key}`] = {
         dependsOn: [runTask],
         command: `${cached ? `${includeMarker}=1 ` : ""}${command} ${group.map((file) => `'${NodePath.relative(directory, NodePath.join(root, file)).replaceAll("'", "'\"'\"'")}'`).join(" ")}`,
@@ -206,9 +234,18 @@ export function cachedTestTasks(
       };
     }
   }
+  return { run: request.run, tasks, taskFiles };
+}
+
+export function cachedTestTasks(
+  requestFile: string | undefined,
+  root?: string,
+): Record<string, CachedTestTask> {
+  if (!requestFile) return {};
+  const { run, tasks } = readCachedTests(requestFile, root);
   return {
     ...tasks,
-    [runTask]: { command: runCommand(request.run), cache: false },
+    [runTask]: { command: runCommand(run), cache: false },
     "test-cache": { command: 'node -e ""', dependsOn: Object.keys(tasks), cache: false },
   };
 }

@@ -215,6 +215,7 @@ function launcherFixture() {
   for (const file of [
     "scripts/check-changed.ts",
     "scripts/check-changed-command.ts",
+    "scripts/lib/cached-tests.ts",
     "scripts/lib/windows-workload.ts",
     "scripts/lib/workload-memory.ts",
     ".github/scripts/ci-changes.cjs",
