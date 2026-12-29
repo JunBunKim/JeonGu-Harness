@@ -57,7 +57,10 @@ const start = () => {
     let body = "";
     request.on("data", (chunk) => (body += chunk)).on("end", () => {
       if (request.url !== "/api/projects/mutate") return response.end("{}");
-      fs.writeFileSync(path.join(__dirname, "registered.json"), body);
+      const signedIn = /^Bearer \\S/.test(request.headers.authorization ?? "");
+      fs.writeFileSync(
+        path.join(__dirname, "registered.json"), JSON.stringify({ ...JSON.parse(body), signedIn }),
+      );
       const { projectId: id, title, workspaceRoot } = JSON.parse(body);
       const now = new Date().toISOString();
       response.setHeader("content-type", "application/json");
@@ -152,7 +155,10 @@ export const makeStandInServer = Effect.gen(function* () {
     /** The project it was told to add, or null. */
     registered: fs.exists(registered).pipe(
       Effect.flatMap((exists) => (exists ? fs.readFileString(registered) : Effect.succeed("null"))),
-      Effect.map((text) => JSON.parse(text) as { readonly workspaceRoot: string } | null),
+      Effect.map(
+        (text) =>
+          JSON.parse(text) as { readonly workspaceRoot: string; readonly signedIn: boolean } | null,
+      ),
     ),
   };
 });

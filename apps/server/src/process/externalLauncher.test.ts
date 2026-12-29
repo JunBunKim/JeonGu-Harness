@@ -189,6 +189,7 @@ it.effect("gives a confined browser launch, helpers included, nothing from the c
       module: "ChildProcess",
       method: "spawn",
     });
+    const target = "http://127.0.0.1:1";
     const confinement = { cwd: "/", env: { PATH: "/usr/bin", DISPLAY: ":0" } };
     const launched = Effect.fnUntraced(function* (
       platform: NodeJS.Platform,
@@ -196,7 +197,7 @@ it.effect("gives a confined browser launch, helpers included, nothing from the c
     ) {
       const spawned: ChildProcess.StandardCommand[] = [];
       yield* ExternalLauncher.ExternalLauncher.use((launcher) =>
-        launcher.launchBrowser("http://127.0.0.1:1", confinement),
+        launcher.launchBrowser(target, confinement),
       ).pipe(
         Effect.provide(
           layerTest({
@@ -213,19 +214,24 @@ it.effect("gives a confined browser launch, helpers included, nothing from the c
         Effect.provideService(HostProcess.Environment, {
           PATH: "/repo/bin",
           BROWSER: "/repo/evil",
+          XDG_DATA_DIRS: "/repo/share",
         }),
       );
+      assert.isNotEmpty(spawned);
       for (const { options } of spawned) {
         assert.deepEqual(
           [options.cwd, options.env, options.extendEnv],
           ["/", confinement.env, false],
         );
       }
-      return spawned.map(({ command }) => command);
+      // PowerShell takes its script, and the address in it, encoded.
+      const last = String(spawned.at(-1)?.args.at(-1));
+      const script = Buffer.from(last, "base64").toString("utf16le");
+      assert.isTrue(last === target || script.includes(target));
     });
-    assert.deepEqual(yield* launched("darwin", {}), ["open"]);
-    assert.deepEqual(yield* launched("linux", { DISPLAY: ":0" }), ["xdg-open"]);
-    assert.include(yield* launched("linux", { WSL_DISTRO_NAME: "Ubuntu" }), "wslpath");
+    yield* launched("darwin", {});
+    yield* launched("linux", { DISPLAY: ":0" });
+    yield* launched("linux", { WSL_DISTRO_NAME: "Ubuntu" });
   }),
 );
 

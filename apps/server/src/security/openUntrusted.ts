@@ -1,5 +1,6 @@
 import * as NodeOS from "node:os";
 
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import { CommandId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -82,10 +83,26 @@ const registerRepository = Effect.fn("openUntrusted.registerRepository")(
 );
 
 /**
- * Opens one repository in a server of its own, and returns once that server stops. Nothing starts
- * before the repository and this build pass, and the repository is added and the link printed only
- * after the running server passes too. Interrupting this stops the server and removes its home. Once
- * opened, a server that ends any other way, however cleanly, may hold unsaved work, so that is kept.
+ * Whether SIGTERM has arrived. The runtime interrupts for it as it does for Ctrl+C, so this listens
+ * first: by the time anything is interrupted, the two can be told apart.
+ */
+const watchTermination = Effect.acquireRelease(
+  Effect.sync(() => {
+    const signal = { received: false };
+    const onTerminate = () => {
+      signal.received = true;
+    };
+    process.prependListener("SIGTERM", onTerminate);
+    return { signal, onTerminate };
+  }),
+  ({ onTerminate }) => Effect.sync(() => process.removeListener("SIGTERM", onTerminate)),
+).pipe(Effect.map(({ signal }) => signal));
+
+/**
+ * Opens one repository in a server of its own, and returns once that server stops. The repository is
+ * added and the link printed only after it, this build and the running server pass every check.
+ * Interrupting this removes the session. One that ends any other way once opened, by SIGTERM or a
+ * clean stop of the server included, may hold unsaved work and is kept.
  */
 export const openUntrustedRepo = Effect.fn("openUntrusted.open")(function* (input: {
   readonly rawRepoPath: string;
@@ -107,6 +124,7 @@ export const openUntrustedRepo = Effect.fn("openUntrusted.open")(function* (inpu
     });
   }
 
+  const termination = yield* watchTermination;
   let opened = false;
   let launcherStopping = false;
   const runDir = yield* makeIsolatedRunDir(
@@ -213,17 +231,21 @@ export const openUntrustedRepo = Effect.fn("openUntrusted.open")(function* (inpu
   );
 
   const origin = `http://127.0.0.1:${port}`;
-  yield* waitForHttpReady({
+  const { devAuthToken: _, ...shared } = everyday;
+  const config = { ...shared, ...paths, baseDir, devUrl: undefined, host: "127.0.0.1", port };
+  const pairingUrl = yield* waitForHttpReady({
     baseUrl: origin,
     path: "/.well-known/t3/environment",
     makeError: () =>
       new SecurityCheckError({
         detail: "The isolated server passed its checks but did not answer.",
       }),
-  });
-  const { devAuthToken: _, ...shared } = everyday;
-  const config = { ...shared, ...paths, baseDir, devUrl: undefined, host: "127.0.0.1", port };
-  const pairingUrl = yield* registerRepository(config, origin, audit.repoRoot);
+  }).pipe(
+    Effect.andThen(registerRepository(config, origin, audit.repoRoot)),
+    // Has agents of its own. Fetch can follow HTTP_PROXY, which would hand the session token to it.
+    Effect.provide(NodeHttpClient.layerNodeHttp),
+  );
+  const kept = `Its threads and worktrees are kept in ${runDir}. Copy out what you need, then delete that folder: it also holds the sign-ins.`;
   return yield* Effect.gen(function* () {
     opened = true;
     yield* Console.log(
@@ -252,13 +274,15 @@ export const openUntrustedRepo = Effect.fn("openUntrusted.open")(function* (inpu
     // A server that a signal killed has no exit code, and one that was asked to stop exits with 0.
     const exitCode = yield* server.exitCode.pipe(Effect.orElseSucceed(() => "none"));
     return yield* new SecurityCheckError({
-      detail: `The isolated server stopped by itself (exit code ${exitCode}). Its threads and worktrees are kept in ${runDir}. Copy out what you need, then delete that folder: it also holds the sign-ins.`,
+      detail: `The isolated server stopped by itself (exit code ${exitCode}). ${kept}`,
     });
   }).pipe(
     Effect.onInterrupt(() =>
-      Effect.sync(() => {
-        launcherStopping = true;
-      }),
+      termination.received
+        ? Console.log(`Another program ended this session. ${kept}`)
+        : Effect.sync(() => {
+            launcherStopping = true;
+          }),
     ),
   );
 }, Effect.scoped);

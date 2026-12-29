@@ -1,3 +1,6 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Only node:http can set the proxy every client follows.
+import * as NodeHttp from "node:http";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it, vi } from "@effect/vitest";
@@ -40,6 +43,11 @@ const layer = Layer.mergeAll(
 );
 
 const SECRET = "stand-in-secret";
+
+// @types/node does not declare it yet.
+const { setGlobalProxyFromEnv } = NodeHttp as typeof NodeHttp & {
+  readonly setGlobalProxyFromEnv: (env: Record<string, string>) => () => void;
+};
 
 interface OpenOptions {
   readonly launchBrowser?: (
@@ -242,6 +250,59 @@ it.live("keeps an opened server's unsaved work however the server stops by itsel
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
+it.live("keeps an opened session that SIGTERM ends, unlike one the user interrupts", () =>
+  Effect.gen(function* () {
+    const { fs, servers, open } = yield* makeFixture;
+    yield* Effect.addFinalizer(() =>
+      Effect.forEach(servers, ({ home }) => Effect.ignore(fs.remove(home, { recursive: true }))),
+    );
+    const before = process.listeners("SIGTERM");
+    const opened = yield* Deferred.make<void>();
+    const running = yield* open(
+      {},
+      { launchBrowser: () => Effect.asVoid(Deferred.succeed(opened, undefined)) },
+    ).pipe(Effect.forkScoped);
+    yield* Effect.raceFirst(Deferred.await(opened), Fiber.join(running));
+    // Only this session's own listener, first in line. The test runner may have others.
+    const [first, ...others] = process.listeners("SIGTERM");
+    assert.deepEqual(others, before);
+    // What the runtime does next for SIGTERM and SIGINT alike.
+    first?.("SIGTERM");
+    yield* Fiber.interrupt(running);
+
+    const { home, pid } = servers[0]!;
+    assert.isFalse(isProcessAlive(pid));
+    assert.isTrue(yield* fs.exists(home));
+    assert.include((yield* TestConsole.logLines).join("\n"), `kept in ${home}`);
+    assert.deepEqual(process.listeners("SIGTERM"), before);
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.live("signs in to its server directly while a proxy is set for every request", () =>
+  Effect.gen(function* () {
+    const { standIn, open } = yield* makeFixture;
+    const http = yield* HttpClient.HttpClient;
+    // As NODE_USE_ENV_PROXY=1 does at startup, with nothing exempted.
+    yield* Effect.acquireRelease(
+      Effect.sync(() => setGlobalProxyFromEnv({ HTTP_PROXY: "http://127.0.0.1:9" })),
+      (restore) => Effect.sync(restore),
+    );
+    const opened = yield* Deferred.make<string>();
+    const running = yield* open(
+      {},
+      { launchBrowser: (url) => Effect.asVoid(Deferred.succeed(opened, url)) },
+    ).pipe(Effect.forkScoped);
+    const url = yield* Effect.raceFirst(
+      Deferred.await(opened),
+      Fiber.join(running).pipe(Effect.as("stopped early")),
+    );
+    assert.isTrue((yield* standIn.registered)?.signedIn);
+    // The proxy really was in the way.
+    yield* Effect.flip(http.get(url));
+    yield* Fiber.interrupt(running);
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
 it.live("stops a server that fails its checks before it gets the repository or a link", () =>
   Effect.gen(function* () {
     const { fs, receipt, receiptPath, servers, refusal } = yield* makeFixture;
@@ -277,13 +338,34 @@ it.live("creates no session when the temporary folder is inside the repository",
   Effect.gen(function* () {
     const { fs, path, repo, servers, open } = yield* makeFixture;
     const temp = path.join(repo, "nested");
+    const created: Array<string | undefined> = [];
+    const watched: FileSystem.FileSystem = {
+      ...fs,
+      makeTempDirectory: (options) => {
+        created.push(options?.directory ?? "the temporary folder");
+        return fs.makeTempDirectory(options);
+      },
+      makeDirectory: (folder, options) => {
+        created.push(folder);
+        return fs.makeDirectory(folder, options);
+      },
+      writeFileString: (file, contents, options) => {
+        created.push(file);
+        return fs.writeFileString(file, contents, options);
+      },
+    };
     yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
     // Windows finds the same folder in any case.
     const windows = yield* HostProcess.isWindows;
     for (const name of ["TEMP", "TMP", "TMPDIR"]) {
       vi.stubEnv(name, windows ? temp.toUpperCase() : temp);
     }
-    assert.include((yield* Effect.flip(open())).message, "is inside the repository");
+    const { message } = yield* Effect.flip(open()).pipe(
+      Effect.provideService(FileSystem.FileSystem, watched),
+    );
+    assert.include(message, "is inside the repository");
+    // A session folder made and then removed would still have been there for a moment.
+    assert.isEmpty(created);
     assert.isEmpty(yield* fs.readDirectory(temp));
     assert.isEmpty(servers);
   }).pipe(Effect.scoped, Effect.provide(layer)),
