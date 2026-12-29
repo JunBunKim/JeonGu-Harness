@@ -14,6 +14,7 @@ import { ServerConfig } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { UsageDay, UsageTokenTotals, type UsageSummary } from "@t3tools/contracts/usage";
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -23,8 +24,12 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as TestConsole from "effect/testing/TestConsole";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as SqlClient from "effect/sql/SqlClient";
 
+import { rawTieredPolicy } from "../../testkit/DispatchPolicyFixture.ts";
 import { runCliWith } from "../binCli.ts";
+import { DispatchPolicyReader, layerFromPath } from "../orchestration-v2/DispatchPolicy.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { redactServerSettingsForClient } from "../serverSettings.ts";
 
 const encodeConfig = Schema.encodeSync(ServerConfig);
@@ -173,7 +178,10 @@ const runCli = (args: ReadonlyArray<string>) =>
   );
 
 // A local RPC fixture, not provider data. All CLI parsing, transport and auth storage are real.
-const setupServer = Effect.fn(function* (streamConfig: boolean | "empty" | "failure" = false) {
+const setupServer = Effect.fn(function* (
+  streamConfig: boolean | "empty" | "failure" = false,
+  serverConfig = config,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const baseDir = yield* fs.makeTempDirectoryScoped();
@@ -252,8 +260,8 @@ const setupServer = Effect.fn(function* (streamConfig: boolean | "empty" | "fail
                 version: 1,
                 type: "snapshot",
                 config: encodeConfig({
-                  ...config,
-                  settings: redactServerSettingsForClient(config.settings, {
+                  ...serverConfig,
+                  settings: redactServerSettingsForClient(serverConfig.settings, {
                     secretReferences: false,
                     httpUsageLimitSources,
                   }),
@@ -316,6 +324,25 @@ const decodeLimits = Schema.decodeUnknownEffect(
           ),
         }),
       ),
+      notices: Schema.Array(Schema.String),
+    }),
+  ),
+);
+
+const AccountRoute = Schema.Struct({ providerInstanceId: Schema.String });
+const ReviewRoute = Schema.Struct({
+  ...AccountRoute.fields,
+  tier: Schema.NullOr(Schema.Number),
+  effort: Schema.NullOr(Schema.String),
+});
+const decodeRouting = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      dispatchPolicyStatus: Schema.String,
+      accountRouting: Schema.Array(
+        Schema.Struct({ driver: Schema.String, accounts: Schema.Array(AccountRoute) }),
+      ),
+      reviewRouting: Schema.optional(Schema.Record(Schema.String, Schema.Array(ReviewRoute))),
       notices: Schema.Array(Schema.String),
     }),
   ),
@@ -408,6 +435,137 @@ describe("t3 usage", () => {
           ["subscribeServerConfig"],
         );
       }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+  it.effect("routes accounts and reviews by the policy file it can read", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const account = (
+        id: string,
+        driver: string,
+        model: string,
+        usedPercent: number,
+        edits: Partial<ServerConfig["providers"][number]> = {},
+      ): ServerConfig["providers"][number] => ({
+        ...config.providers[0]!,
+        instanceId: ProviderInstanceId.make(id),
+        driver: ProviderDriverKind.make(driver),
+        models: [
+          { slug: model, name: model, isCustom: false, isDefault: true, capabilities: null },
+        ],
+        usageLimits: {
+          checkedAt: summary.readAt,
+          windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent }],
+        },
+        ...edits,
+      });
+      const astra = "gpt-6.3-astra";
+      const providers = [
+        account("codex", "codex", astra, 40),
+        account("codex_work", "codex", astra, 10),
+        account("codex_signed_out", "codex", astra, 0, { auth: { status: "unauthenticated" } }),
+        // Reported as enabled because one project turns it on.
+        account("codex_one_project", "codex", astra, 0),
+        account("claudeAgent", "claudeAgent", "claude-opus-5-6", 30),
+      ];
+      const providerInstances = Object.fromEntries(
+        providers.map(({ instanceId, driver }) => [
+          instanceId,
+          { driver, enabled: instanceId !== "codex_one_project" },
+        ]),
+      );
+      const settings = { ...config.settings, providerInstances };
+      const { baseDir } = yield* setupServer(true, { ...config, providers, settings });
+      const policyPath = `${baseDir}/userdata/orchestration-policy.json`;
+      const readRouting = Effect.gen(function* () {
+        yield* runCli(["usage", "limits", "--base-dir", baseDir]);
+        const report = yield* decodeRouting((yield* TestConsole.logLines).at(-1));
+        return {
+          status: report.dispatchPolicyStatus,
+          accounts: report.accountRouting.map(
+            ({ driver, accounts }) =>
+              `${driver}: ${accounts.map((route) => route.providerInstanceId).join(" ")}`,
+          ),
+          reviews:
+            report.reviewRouting &&
+            Object.entries(report.reviewRouting).map(
+              ([author, routes]) =>
+                `${author}: ${routes.map((r) => `${r.tier} ${r.providerInstanceId} ${r.effort}`).join(", ")}`,
+            ),
+          policyNotices: report.notices.filter((notice) => notice.includes("Dispatch policy"))
+            .length,
+        };
+      });
+      const accounts = ["codex: codex_work codex"];
+      const database = SqlitePersistence.layerFromPath(`${baseDir}/userdata/statev2.sqlite`);
+
+      // The server latches a policy file it has seen, then loses it.
+      yield* fs.writeFileString(policyPath, encodeJson(rawTieredPolicy()));
+      yield* Effect.flatMap(DispatchPolicyReader, (reader) => reader.read).pipe(
+        Effect.provide(Layer.provide(layerFromPath(policyPath), database)),
+      );
+      yield* fs.remove(policyPath);
+      assert.deepStrictEqual(yield* readRouting, {
+        status: "missing_after_configured",
+        accounts,
+        reviews: undefined,
+        policyNotices: 1,
+      });
+      assert.include((yield* TestConsole.logLines).at(-1), "t3 dispatch-policy reset");
+      yield* runCli(["dispatch-policy", "reset", "--base-dir", baseDir]).pipe(
+        Effect.provideService(HostProcess.Environment, {}),
+      );
+      assert.deepStrictEqual(yield* readRouting, {
+        status: "unconfigured",
+        accounts,
+        reviews: [
+          "claude: null codex_work null",
+          "codex: null claudeAgent null",
+          "gemini: null codex_work null",
+        ],
+        policyNotices: 0,
+      });
+      yield* fs.writeFileString(policyPath, encodeJson(rawTieredPolicy()));
+      assert.deepStrictEqual(yield* readRouting, {
+        status: "loaded",
+        accounts,
+        reviews: [
+          "claude: 1 codex_work ultra, 2 codex_work high, 3 codex_work high",
+          "codex: 1 claudeAgent xhigh, 2 claudeAgent high, 3 claudeAgent high",
+          "gemini: 1 codex_work ultra, 2 codex_work high, 3 codex_work high",
+        ],
+        policyNotices: 0,
+      });
+      // The server runs nothing in these states, so none may list a review route.
+      const refused = [];
+      for (const damage of [
+        fs.writeFileString(policyPath, "{"),
+        Effect.andThen(fs.remove(policyPath), fs.makeDirectory(policyPath)),
+        fs
+          .remove(policyPath, { recursive: true })
+          .pipe(
+            Effect.andThen(
+              Effect.flatMap(
+                SqlClient.SqlClient,
+                (sql) => sql`DROP TABLE jeongu_dispatch_policy_state`,
+              ),
+            ),
+            Effect.provide(database),
+          ),
+        fs.writeFileString(policyPath, encodeJson(rawTieredPolicy())),
+      ]) {
+        yield* damage;
+        refused.push(yield* readRouting);
+      }
+      assert.deepStrictEqual(
+        refused,
+        ["invalid", "invalid", "unconfirmed", "unconfirmed"].map((status) => ({
+          status,
+          accounts,
+          reviews: undefined,
+          policyNotices: 1,
+        })),
+      );
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
   it.effect("reads token totals over RPC without double-counting reasoning", () =>
     Effect.gen(function* () {

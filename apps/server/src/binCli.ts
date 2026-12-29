@@ -21,6 +21,7 @@ import type { authCommand } from "./cli/auth.ts";
 import type { browserCommand } from "./cli/browser.ts";
 import type { claudeHistoryCommand } from "./cli/claudeHistory.ts";
 import type { mcpCommand } from "./cli/connect.ts";
+import type { dispatchPolicyCommand } from "./cli/dispatchPolicy.ts";
 import type { doctorCommand } from "./cli/doctor.ts";
 import type { environmentCommand } from "./cli/environment.ts";
 import type { feedbackCommand } from "./cli/feedback.ts";
@@ -148,6 +149,7 @@ type LoadedCliSubcommand =
   | typeof servicePreflightCommand
   | typeof themeCommand
   | typeof traceCommand
+  | typeof dispatchPolicyCommand
   | typeof doctorCommand
   | typeof policyCommand
   | typeof triageCommand
@@ -321,6 +323,11 @@ function makeSubcommandEntries(
       description:
         "Inspect this JeonGu data directory and repair it. Pauses and restarts the background service as needed.",
       load: () => import("./cli/doctor.ts").then((m) => m.doctorCommand),
+    },
+    {
+      name: "dispatch-policy",
+      description: "Recover when the dispatch policy file is gone for good.",
+      load: () => import("./cli/dispatchPolicy.ts").then((m) => m.dispatchPolicyCommand),
     },
     {
       name: "policy",

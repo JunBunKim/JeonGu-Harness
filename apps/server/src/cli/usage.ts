@@ -8,7 +8,12 @@ import {
 } from "@t3tools/contracts/environment";
 import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
 import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
-import type { ServerConfig as ServerConfigSnapshot } from "@t3tools/contracts/server";
+import {
+  isProviderAvailable,
+  type ServerConfig as ServerConfigSnapshot,
+  type ServerProvider,
+} from "@t3tools/contracts/server";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import { UsageDay, type UsageSummary } from "@t3tools/contracts/usage";
 import {
   collectHttpQuotaSources,
@@ -37,6 +42,15 @@ import * as RpcSerialization from "effect/rpc/RpcSerialization";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
+import {
+  type DispatchPolicyState,
+  inspectDispatchPolicy,
+  refusalOf,
+} from "../orchestration-v2/DispatchPolicy.ts";
+import {
+  computeAccountRouting,
+  computeReviewRouting,
+} from "../orchestration-v2/DispatchRouting.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 import { baseDirFlag, resolveCliAuthConfig, type CliAuthLocationFlags } from "./config.ts";
 
@@ -64,7 +78,51 @@ const reportWindow = (window: ServerProviderUsageWindow) => ({
   remainingPercent: remainingPercent(window),
 });
 
-function limitsReport(snapshot: ServerConfigSnapshot, readAt: string) {
+const POLICY_STATUS = {
+  Loaded: "loaded",
+  Unconfigured: "unconfigured",
+  MissingAfterConfigured: "missing_after_configured",
+  Invalid: "invalid",
+  Unconfirmed: "unconfirmed",
+} as const;
+
+function routingReport(snapshot: ServerConfigSnapshot, state: DispatchPolicyState, now: number) {
+  const input = {
+    providers: snapshot.providers,
+    sources: snapshot.usageLimitSources ?? [],
+    now,
+    // `enabled` alone also covers accounts that only some project turns on.
+    canDispatch: (provider: ServerProvider) =>
+      provider.enabled &&
+      resolveProjectProviderInstanceEnabled(snapshot.settings, null, provider.instanceId) &&
+      isProviderAvailable(provider) &&
+      provider.installed &&
+      provider.status !== "error" &&
+      provider.status !== "disabled" &&
+      provider.auth.status !== "unauthenticated",
+  };
+  const policy = state.kind === "Loaded" ? state.policy : undefined;
+  const reviewsOf = (author: "claude" | "codex" | "gemini") =>
+    computeReviewRouting({ ...input, author, policy });
+  return {
+    dispatchPolicyStatus: POLICY_STATUS[state.kind],
+    accountRouting: computeAccountRouting(input),
+    // The server refuses every run in the other states, so no route would work.
+    ...(refusalOf(state) === undefined && {
+      reviewRouting: {
+        claude: reviewsOf("claude"),
+        codex: reviewsOf("codex"),
+        gemini: reviewsOf("gemini"),
+      },
+    }),
+  };
+}
+
+function limitsReport(
+  snapshot: ServerConfigSnapshot,
+  policyState: DispatchPolicyState,
+  now: DateTime.DateTime,
+) {
   const presentations = new Map([
     [
       snapshot.environment.environmentId,
@@ -74,8 +132,10 @@ function limitsReport(snapshot: ServerConfigSnapshot, readAt: string) {
       },
     ],
   ]);
+  const notices = collectLimitNotices(presentations);
+  const refusal = refusalOf(policyState);
   return {
-    readAt,
+    readAt: DateTime.formatIso(now),
     cached: true,
     accounts: collectLimitAccounts(presentations).map((account) => ({
       id: account.key,
@@ -106,7 +166,8 @@ function limitsReport(snapshot: ServerConfigSnapshot, readAt: string) {
         windows: account.windows.map(reportWindow),
       })),
     })),
-    notices: collectLimitNotices(presentations),
+    ...routingReport(snapshot, policyState, DateTime.toEpochMillis(now)),
+    notices: refusal === undefined ? notices : [...notices, refusal],
   };
 }
 
@@ -238,7 +299,11 @@ const runUsage = Effect.fn("cli.usage")(
                   return yield* new UsageCommandError({
                     message: "The server did not return a limits snapshot.",
                   });
-                return limitsReport(snapshot, DateTime.formatIso(yield* DateTime.now));
+                return limitsReport(
+                  snapshot,
+                  yield* inspectDispatchPolicy(config),
+                  yield* DateTime.now,
+                );
               }
               const summary = yield* client[WS_METHODS.serverGetUsageSummary]({
                 sinceDay,
@@ -286,7 +351,7 @@ export const usageCommand = Command.make("usage").pipe(
   Command.withSubcommands([
     Command.make("limits", { baseDir: baseDirFlag }).pipe(
       Command.withDescription(
-        "Read cached subscription limits, including their checked/reset times. Never consumes resets.",
+        "Read cached subscription limits, including their checked/reset times, and which accounts and reviewers they favor. Never consumes resets.",
       ),
       Command.withHandler((flags) => runUsage("limits", flags)),
     ),

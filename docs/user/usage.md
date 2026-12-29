@@ -28,6 +28,8 @@ t3 usage cost --since 2026-09-01 --until 2026-09-26
 
 `limits` reads cached quotas, counts duplicate accounts once, and reports remaining percentages, reset times, and when each account was checked. HTTP quotas appear under `quotaSources`. Check `notices` for failed readings. The command never refreshes providers or spends reset credits.
 
+`limits` also shows where that quota points new agent work. `accountRouting` lists each provider's usable accounts, with the quota that expires soonest first. `reviewRouting` names who should review work by a `claude`, `codex`, or `gemini` author, always from another model family. Both cover the accounts turned on for the whole environment, so a project with its own provider settings can differ. `dispatchPolicyStatus` is `loaded` when `orchestration-policy.json` is in use and `unconfigured` when this environment never had one or you reset it. With `missing_after_configured`, `invalid`, or `unconfirmed`, agents cannot run, so review routes are left out and `notices` says why.
+
 `tokens` and `cost` report daily totals by model. Each date defaults to today in UTC. Both dates are inclusive. Token totals count reasoning tokens once. Costs estimate what the same usage would cost at API rates. In `cost`, check `cacheSavingsStatus` before using `cacheSavingsUsd`. Check `unpricedRecords` for records with no known price and `accessRequests` for providers awaiting usage access in the app.
 
 ## Custom model prices and filtering

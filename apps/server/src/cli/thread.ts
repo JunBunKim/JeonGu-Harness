@@ -52,6 +52,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 import { unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
+import { inOwnerShell } from "./ownerShell.ts";
 
 /**
  * Short enough that a run which stops to ask the user something is noticed
@@ -984,12 +985,6 @@ const launchTitle = (title: Option.Option<string>, message: string) =>
       generateTitle: isNativeMaintenanceCommand({ text: message, attachments: [] }),
     }),
   });
-
-/** Agents' shells carry their thread's id. So do the app's own terminals, where the owner types. */
-const inOwnerShell = Effect.map(
-  HostProcess.Environment,
-  (env) => !env.T3CODE_THREAD_ID?.trim() || env.TERM_PROGRAM === "t3code",
-);
 
 const launchWorkspaceStrategy = (input: {
   readonly worktree: Option.Option<string>;
