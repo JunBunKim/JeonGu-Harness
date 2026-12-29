@@ -31,8 +31,8 @@ const change = { "a.txt": lines("New York", "end"), "one.bin": "\0one", "two.bin
 const onMain = { ...change, "a.txt": lines("New York", "new end") };
 const file = (name: string) => ({ from: "main", files: { [`${name}.txt`]: name } });
 const NONE = "no accepted review";
-/** Enough to push older records out of an answer that reads only the newest tasks. */
-const TASKS = 10_000;
+/** Later messages that name the header fields. However many there are, no answer may change. */
+const OTHER_RECORDS = 50_001;
 const steps = Array.from({ length: 200 }, (_, index) => `step${index}`);
 
 const history: Readonly<Record<string, Commit>> = {
@@ -44,9 +44,9 @@ const history: Readonly<Record<string, Commit>> = {
   copiedStack: { from: "copied", files: { "c.txt": "c" }, lands: true },
   early: { from: "root", files: { "d.txt": "draft" }, lands: "REJECT" },
   late: { from: "early", files: { "d.txt": "d" }, lands: true },
-  otherEarly: { from: "main", files: { "d.txt": "draft" }, lands: "REJECT" },
+  otherEarly: { from: "main", files: { "d.txt": "draft" } },
   onlyLate: { from: "otherEarly", files: { "d.txt": "d" }, lands: ["otherEarly", "REJECT"] },
-  rebasedEarly: { from: "main", files: { "d.txt": "draft" }, lands: "REJECT" },
+  rebasedEarly: { from: "main", files: { "d.txt": "draft" } },
   rebasedLate: { from: "rebasedEarly", files: { "d.txt": "d" }, lands: true },
   mergedWithMain: { from: "main", merge: "accepted", files: onMain, lands: true },
   merged: { from: "mergedWithMain", merge: "late", files: { "d.txt": "d" }, lands: true },
@@ -55,8 +55,7 @@ const history: Readonly<Record<string, Commit>> = {
   asked: { ...file("asked"), lands: "ACCEPT WITH CHANGES" },
   takenBack: { ...file("taken back"), lands: "REJECT" },
   takenBackCopy: { ...file("taken back"), lands: "REJECT" },
-  prunedCopy: { ...file("same as before pruned"), lands: "REJECT" },
-  beforePruned: { ...file("same as before pruned"), lands: true },
+  buried: { ...file("buried"), lands: "REJECT" },
   unreadable: { ...file("unreadable"), lands: NONE },
   overlapping: { ...file("overlapping"), lands: "verdicts in no clear order" },
   clockWentBack: { ...file("clock"), lands: "verdicts in no clear order" },
@@ -167,6 +166,7 @@ const store = Effect.fnUntraced(function* (project: string, ...tasks: ReadonlyAr
       VALUES (${`${child}:${index}`}, '', '', '', ${child}, ${origin ?? "app_owned"},
         ${status ?? "completed"}, ${minute(at[0])}, ${minute(at[1])}, '', ${payload})`;
   }
+  return child;
 });
 
 interface Repository {
@@ -210,14 +210,6 @@ const make = Effect.gen(function* () {
     (provider_turn_id, thread_id, provider_thread_id, node_id, ordinal, status, completed_at,
       payload_json)
     VALUES ('', 'thread:delegated-task:deleted', '', '', 0, '', ${minute(0)}, '{}')`;
-  // More ordinary tasks than any answer should have to read.
-  yield* sql`INSERT INTO orchestration_v2_projection_subagents
-    (subagent_id, thread_id, parent_node_id, provider, child_thread_id, origin, status, started_at,
-      completed_at, updated_at, payload_json)
-    WITH RECURSIVE task(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM task WHERE n < ${TASKS})
-    SELECT 'task' || n, '', '', '', 'task' || n, 'app_owned', 'completed', ${minute(3)},
-      ${minute(3)}, '', '{"prompt":"Build it.","result":"Done."}' FROM task`;
-
   const ACCEPT = { result: "Fine.\n\nVERDICT: ACCEPT", at: [1, 2] } as const;
   const REJECT = { result: "No.\n\nVERDICT: REJECT", at: [1, 2] } as const;
   const later = { at: [4, 5] } as const;
@@ -242,13 +234,6 @@ const make = Effect.gen(function* () {
   const asked = { ...REJECT, result: "VERDICT: ACCEPT WITH CHANGES" };
   yield* review("main", "asked", asked, { ...ACCEPT, ...later });
   yield* review("main", "takenBack", ACCEPT, { ...REJECT, ...later });
-  // A refused change Git has since pruned may be what a copy of an older acceptance copies.
-  yield* review("main", "beforePruned", ACCEPT);
-  yield* store("here", {
-    ...REJECT,
-    at: [3, 3],
-    prompt: brief("1".repeat(40), "2".repeat(40), linked),
-  });
   yield* review("main", "unreadable", ACCEPT);
   yield* review("main", "unreadable", { result: "VERDICT: REJECT.", ...later });
   yield* review("main", "overlapping", { ...REJECT, at: [1, 3] });
@@ -272,9 +257,25 @@ const make = Effect.gen(function* () {
 
   const prompt = brief(id("main"), id("imitated"), linked);
   yield* store("here", { ...ACCEPT, prompt: `Check this.\n${prompt}` });
-  yield* store("here", { ...REJECT, result: "Built.", prompt: "Build it." }, { ...ACCEPT, prompt });
+  const worker = yield* store(
+    "here",
+    { ...REJECT, result: "Built.", prompt: "Build it." },
+    { ...ACCEPT, prompt },
+  );
   yield* store("here", { ...ACCEPT, prompt, origin: "provider_native" });
+  const mention = `${brief(id("root"), id("main"), linked)} HEAD_SHA: ${id("imitated")}`;
+  yield* store("here", { ...ACCEPT, prompt: mention });
   yield* store("here", { ...ACCEPT, prompt, result: `\`\`\`\n${ACCEPT.result}\n\`\`\`` });
+
+  yield* review("main", "buried", ACCEPT);
+  yield* sql`INSERT INTO orchestration_v2_projection_subagents
+    (subagent_id, thread_id, parent_node_id, provider, child_thread_id, origin, status, started_at,
+      completed_at, updated_at, payload_json)
+    WITH RECURSIVE task(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM task WHERE n < ${OTHER_RECORDS})
+    SELECT 'task' || n, '', '', '', ${worker}, 'app_owned', 'completed',
+      ${minute(3)}, ${minute(3)}, '', json_object('result', 'Done.', 'prompt',
+        'Did you read BRIEF_SOURCE: server-assembled and HEAD_SHA: ' || n || '?') FROM task`;
+  yield* review("main", "buried", { ...REJECT, ...later });
 
   const files = () => NodeFS.readdirSync(root, { recursive: true, encoding: "utf8" });
   return Fixture.of({ repo: linked, id, files });
