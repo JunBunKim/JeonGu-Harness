@@ -269,12 +269,20 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
                 name.toUpperCase() !== "T3CODE_THREAD_ID",
             ),
           );
-          const sessionEnvironment = options.environmentForSession?.(request.sessionId);
+          // On an untrusted server neither the session nor the agent changes its hardened values.
+          const sealed = [yield* HostProcess.Environment, options.environment ?? {}].some(
+            HostProcess.isEnvironmentSealed,
+          );
+          const allowed = (variables: ReadonlyArray<readonly [string, string | undefined]>) =>
+            sealed
+              ? variables.filter(([name]) => !HostProcess.isUntrustedProtectedEnvName(name))
+              : variables;
           const environment = mergeEnvironments(isWindows, [
             Object.entries(inheritedEnvironment),
-            Object.entries(sessionEnvironment ?? {}),
-            (request.env ?? []).map((variable) => [variable.name, variable.value] as const),
+            allowed(Object.entries(options.environmentForSession?.(request.sessionId) ?? {})),
+            allowed((request.env ?? []).map(({ name, value }) => [name, value] as const)),
           ]);
+          if (sealed) HostProcess.sealEnvironment(environment);
           // Agents that send shell source write bash; Node's shell on Windows is cmd.exe.
           const gitExecutable =
             isWindows && options.shellCommands === true

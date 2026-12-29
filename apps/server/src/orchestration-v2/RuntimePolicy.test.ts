@@ -1,3 +1,6 @@
+// oxlint-disable effecttsgo/node-builtin-import -- FileSystem cannot create a junction.
+import * as NodeFSP from "node:fs/promises";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -10,6 +13,8 @@ import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as DateTime from "effect/DateTime";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -168,6 +173,7 @@ const layerWithPolicy = (
     readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
     readonly trackedFolders?: ReadonlyArray<{ readonly name: string; readonly path: string }>;
     readonly untrustedRepoPath?: UntrustedRepoPath;
+    readonly config?: ServerConfig.ServerConfig["Service"];
   },
 ) =>
   RuntimePolicy.layerFromProjectStore.pipe(
@@ -184,7 +190,11 @@ const layerWithPolicy = (
       }),
     ),
     Layer.provide(seededProjectStoreLayer(options?.trackedFolders)),
-    Layer.provide(layerConfig(options?.untrustedRepoPath)),
+    Layer.provide(
+      options?.config === undefined
+        ? layerConfig(options?.untrustedRepoPath)
+        : ServerConfig.layer(options.config),
+    ),
   );
 
 const layerTest = layerWithPolicy();
@@ -277,6 +287,38 @@ it.effect("never picks a forge account for an untrusted repository's own remote"
       }),
     ),
   ),
+);
+
+it.effect("refuses a turn outside an untrusted server's repository and worktrees", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const base = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "policy-cwd-" }));
+    const config = yield* ServerConfig.ServerConfig.pipe(
+      Effect.provide(
+        ServerConfig.layerTest(base, base, {
+          untrustedRepoPath: UntrustedRepoPath.make("/project-root"),
+        }),
+      ),
+    );
+    const managed = path.join(config.worktreesDir, "repo", "branch");
+    const outside = path.join(base, "outside");
+    const linked = path.join(config.worktreesDir, "linked");
+    yield* fs.makeDirectory(managed, { recursive: true });
+    yield* fs.makeDirectory(outside);
+    yield* Effect.promise(() => NodeFSP.symlink(outside, linked, "junction"));
+    yield* Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const now = yield* DateTime.now;
+      const resolve = (worktreePath: string | null) =>
+        policy.resolve({ thread: makeThread({ now, worktreePath }), modelSelection });
+      assert.equal((yield* resolve(null)).cwd, "/project-root");
+      assert.equal((yield* resolve(managed)).cwd, managed);
+      for (const cwd of [outside, linked, config.worktreesDir, path.join(managed, "missing")]) {
+        assert.equal((yield* Effect.flip(resolve(cwd)))._tag, "RuntimePolicyResolveError", cwd);
+      }
+    }).pipe(Effect.provide(layerWithPolicy(undefined, { config })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect("leaves a provider instance's own GitHub token in charge of its agents", () =>

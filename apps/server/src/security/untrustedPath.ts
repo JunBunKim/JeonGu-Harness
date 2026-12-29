@@ -22,6 +22,7 @@ const REFUSALS = {
   indeterminate: "Windows could not report the drive type or file attributes",
   "wrong-type": "the path is not the expected kind of file or folder",
   "nested-repository": "the folder contains a nested repository or checked-out submodule",
+  "not-managed": "the folder is not a worktree this session made",
   "git-not-found": "no safe git executable is on the scrubbed PATH",
   unreadable: "the path could not be read",
 } as const;
@@ -170,12 +171,32 @@ export const inspectLocalPath = Effect.fnUntraced(function* (
   return canonicalRefusal === null ? canonical : yield* refuse(canonicalRefusal, raw);
 });
 
+/** Whether `folder` is `root` or below it; both are canonical. */
+const isInside = Effect.fnUntraced(function* (root: string, folder: string) {
+  const platform = yield* HostProcess.Platform;
+  const path = hostPath(platform === "win32");
+  const fold = (value: string) => (platform === "linux" ? value : value.toLowerCase());
+  const relative = path.relative(fold(root), fold(folder));
+  return relative.split(path.sep)[0] !== ".." && !path.isAbsolute(relative);
+});
+
 /** Accepts only an existing folder on a local drive with no link anywhere in its ancestry. */
 export const validateUntrustedRepoPath = Effect.fn("untrustedPath.validateRepoPath")(function* (
   raw: string,
 ) {
   return UntrustedRepoPath.make(yield* inspectLocalPath(raw, "folder"));
 });
+
+/** Accepts only a folder inside this server's own worktrees folder, with no link on the way. */
+export const validateManagedWorktree = Effect.fn("untrustedPath.validateManagedWorktree")(
+  function* (worktreesDir: string, raw: string) {
+    const worktree = yield* validateUntrustedRepoPath(raw);
+    const root = yield* validateUntrustedRepoPath(worktreesDir);
+    if (worktree === root || !(yield* isInside(root, worktree)))
+      return yield* refuse("not-managed", raw);
+    return worktree;
+  },
+);
 
 /**
  * Refuses a `.git` entry of any kind below the root's own. The root's `.git` is walked too: a
@@ -214,25 +235,22 @@ export const scrubPathForUntrusted = Effect.fn("untrustedPath.scrubPath")(functi
   rawPath: string,
   repoRoot: UntrustedRepoPath,
 ) {
-  const platform = yield* HostProcess.Platform;
-  const windows = platform === "win32";
+  const windows = yield* HostProcess.isWindows;
   const path = hostPath(windows);
-  const fold = (value: string) => (platform === "linux" ? value : value.toLowerCase());
-  const isInsideRepo = (folder: string) => {
-    const relative = path.relative(fold(repoRoot), fold(folder));
-    return relative.split(path.sep)[0] !== ".." && !path.isAbsolute(relative);
-  };
   const entries = rawPath
     .split(path.delimiter)
     .filter((entry) => (windows ? /^[a-z]:[\\/]/iu.test(entry) : path.isAbsolute(entry)));
   const folders = yield* Effect.forEach(entries, (entry) =>
-    inspectLocalPath(entry, "folder").pipe(Effect.orElseSucceed(() => null)),
+    inspectLocalPath(entry, "folder").pipe(
+      Effect.flatMap((folder) =>
+        Effect.map(isInside(repoRoot, folder), (inside) =>
+          inside || folder.includes(path.delimiter) ? null : folder,
+        ),
+      ),
+      Effect.orElseSucceed(() => null),
+    ),
   );
-  return folders
-    .filter(
-      (folder) => folder !== null && !isInsideRepo(folder) && !folder.includes(path.delimiter),
-    )
-    .join(path.delimiter);
+  return folders.filter((folder) => folder !== null).join(path.delimiter);
 });
 
 /** Finds `git` on the scrubbed PATH, skipping links, and fails when no safe one exists. */

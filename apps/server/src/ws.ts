@@ -4097,6 +4097,13 @@ const layerWsRpc = (
                           message: cause.message,
                           cause,
                         }),
+                      ThreadLaunchWorktreeRefusedError: (cause) =>
+                        new OrchestrationV2ThreadLaunchError({
+                          commandId: input.commandId,
+                          projectId: input.projectId,
+                          message: cause.message,
+                          cause,
+                        }),
                       TaskFolderError: (cause) =>
                         new OrchestrationV2ThreadLaunchError({
                           commandId: input.commandId,

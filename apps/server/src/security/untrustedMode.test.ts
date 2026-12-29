@@ -5,7 +5,11 @@ import {
   withVendorCliInstallPath,
 } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { WindowsShellEnvironment } from "@t3tools/shared/shell";
+import {
+  resolveSpawnCommand,
+  SpawnExecutableResolution,
+  WindowsShellEnvironment,
+} from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -14,6 +18,7 @@ import * as Runtime from "effect/Runtime";
 import * as ServerConfig from "../config.ts";
 import { fixPath, PosixShellProbe, refreshWindowsPath } from "../os-jank.ts";
 import { providerHostEnvironment } from "../policy/managedProviders.ts";
+import { resolveSafeGitExecutable, validateUntrustedRepoPath } from "./untrustedPath.ts";
 import { assertNoAmbientCredentials, enterUntrustedMode } from "./untrustedMode.ts";
 
 it.effect("exits 78 while any spelling of a Git credential is in the environment", () =>
@@ -110,6 +115,44 @@ it.layer(NodeServices.layer)("enterUntrustedMode", (it) => {
     }),
   );
 
+  it.effect("runs Git only from the file it audited, whatever stands before it on PATH", () =>
+    Effect.gen(function* () {
+      const { fs, path, root, repo, environment, enter } = yield* makeFixture;
+      const windows = yield* HostProcess.isWindows;
+      const key = windows ? "Path" : "PATH";
+      const wrapper = path.join(root, "wrapper");
+      const plain = path.join(root, "plain");
+      yield* fs.makeDirectory(wrapper);
+      yield* fs.makeDirectory(plain);
+      // The audit passes over this one, but a spawn would take it.
+      if (windows) yield* fs.writeFileString(path.join(wrapper, "git.cmd"), "@echo off");
+      else yield* fs.symlink("/bin/true", path.join(wrapper, "git"));
+      const hostPath = environment[key];
+      environment[key] = [wrapper, plain, hostPath].join(windows ? ";" : ":");
+      yield* enter(repo);
+
+      const spawned = yield* resolveSpawnCommand("git", [], { env: environment });
+      const audited = yield* resolveSafeGitExecutable(
+        environment.PATH ?? "",
+        yield* validateUntrustedRepoPath(repo),
+      );
+      assert.isFalse(spawned.shell);
+      if (windows) assert.equal(spawned.command.toLowerCase(), audited.toLowerCase());
+      const folders = (environment.PATH ?? "").split(windows ? ";" : ":");
+      assert.equal(folders[0], path.dirname(audited));
+      assert.notInclude(folders, wrapper);
+      assert.include(folders, plain);
+
+      environment[key] = hostPath;
+      const swapped = yield* Effect.flip(
+        enter(repo, "swapped").pipe(
+          Effect.provideService(SpawnExecutableResolution, () => path.join(wrapper, "git.cmd")),
+        ),
+      );
+      assert.include(swapped.message, "Git commands would run");
+    }),
+  );
+
   it.effect("starts only in a data folder nothing has used", () =>
     Effect.gen(function* () {
       const { fs, path, root, repo, enter } = yield* makeFixture;
@@ -117,10 +160,21 @@ it.layer(NodeServices.layer)("enterUntrustedMode", (it) => {
       // Even for the same repository: `t3 project` can add others while the server is stopped.
       assert.include((yield* Effect.flip(enter(repo))).message, "--base-dir");
 
-      const everyday = path.join(root, "everyday", "userdata");
-      yield* fs.makeDirectory(everyday, { recursive: true });
-      yield* fs.writeFileString(path.join(everyday, "statev2.sqlite"), "");
-      assert.include((yield* Effect.flip(enter(repo, "everyday"))).message, "--base-dir");
+      for (const [index, left] of [
+        "userdata/statev2.sqlite",
+        "userdata/state.sqlite",
+        "userdata/.v2-import-41-a1B2c3/state.sqlite",
+        "worktrees/repo/branch/file",
+      ].entries()) {
+        const file = path.join(root, `used-${index}`, left);
+        yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+        yield* fs.writeFileString(file, "");
+        assert.include(
+          (yield* Effect.flip(enter(repo, `used-${index}`))).message,
+          "--base-dir",
+          left,
+        );
+      }
     }),
   );
 });

@@ -307,6 +307,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         settingsPath,
         JSON.stringify({
           worktreeSubmodules: "recursive",
+          worktreesDirectory: "/elsewhere",
           projectSettingsOverrides: { [projectId]: { worktreeSubmodules: "recursive" } },
           providerInstances: {
             [instanceId]: { driver, environment: [saved, { ...saved, name: "PATH" }, kept] },
@@ -324,12 +325,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         const service = yield* ServerSettingsModule.ServerSettingsService;
         const settings = yield* service.getSettings;
         assert.equal(settings.worktreeSubmodules, "none");
+        assert.equal(settings.worktreesDirectory, "");
         assert.equal(settings.projectSettingsOverrides[projectId]?.worktreeSubmodules, "none");
         assert.deepEqual(settings.providerInstances[instanceId]?.environment, [kept]);
 
         for (const patch of [
           { worktreeSubmodules: "recursive" as const },
           { worktreeSubmodules: null },
+          { worktreesDirectory: "/elsewhere" },
           {
             projectSettingsOverrides: { [projectId]: { worktreeSubmodules: "top-level" as const } },
           },

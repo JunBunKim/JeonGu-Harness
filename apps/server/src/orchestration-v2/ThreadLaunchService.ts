@@ -81,6 +81,8 @@ import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import * as ServerConfig from "../config.ts";
+import { validateManagedWorktree } from "../security/untrustedPath.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
@@ -236,6 +238,16 @@ export class ThreadLaunchBaseRefRequiredError extends Schema.TaggedError<ThreadL
   }
 }
 
+/** An untrusted server opens only its audited repository and the worktrees it made of it. */
+export class ThreadLaunchWorktreeRefusedError extends Schema.TaggedError<ThreadLaunchWorktreeRefusedError>()(
+  "ThreadLaunchWorktreeRefusedError",
+  { worktreePath: Schema.String, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `This untrusted session cannot open ${this.worktreePath}: it opens only worktrees it made.`;
+  }
+}
+
 export class ThreadLaunchBranchExistsError extends Schema.TaggedError<ThreadLaunchBranchExistsError>()(
   "ThreadLaunchBranchExistsError",
   {
@@ -312,6 +324,7 @@ export class ThreadLaunchService extends Context.Service<
       | ThreadLaunchBranchConflictError
       | ThreadLaunchNotRepositoryError
       | ThreadLaunchRepositoryUnusableError
+      | ThreadLaunchWorktreeRefusedError
       | TaskFolderError
     >;
     /** True only when the project's folder is known not to be a Git repository. */
@@ -358,6 +371,7 @@ function failureDetail(error: unknown): string {
 }
 
 const make = Effect.gen(function* () {
+  const { untrustedRepoPath, worktreesDir } = yield* ServerConfig.ServerConfig;
   const projects = yield* ProjectService.ProjectService;
   const setupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const cloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
@@ -506,10 +520,21 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const refuseUnauditedWorktree = Effect.fn("ThreadLaunchService.refuseUnauditedWorktree")(
+    function* (strategy: ThreadLaunchWorkspaceStrategy) {
+      if (untrustedRepoPath === null || strategy.type !== "existing_worktree") return;
+      const { worktreePath } = strategy;
+      yield* validateManagedWorktree(worktreesDir, worktreePath).pipe(
+        Effect.mapError((cause) => new ThreadLaunchWorktreeRefusedError({ worktreePath, cause })),
+      );
+    },
+  );
+
   const checkWorktreeBase: ThreadLaunchService["Service"]["checkWorktreeBase"] = Effect.fn(
     "ThreadLaunchService.checkWorktreeBase",
   )(function* (input) {
     const strategy = input.workspaceStrategy;
+    yield* refuseUnauditedWorktree(strategy);
     if (strategy.type !== "worktree") return;
     const commandId = input.commandId;
     const [isScratch, receipt, projectOption] = yield* Effect.all(
@@ -732,6 +757,9 @@ const make = Effect.gen(function* () {
     runId: RunId | null,
     releaseWorkspace: Effect.Effect<void>,
   ) {
+    yield* refuseUnauditedWorktree(input.workspaceStrategy).pipe(
+      Effect.mapError(mapError(input, "provision-worktree", threadId)),
+    );
     const project = yield* projects.getById(input.projectId).pipe(
       Effect.mapError(mapError(input, "resolve-project", threadId)),
       Effect.flatMap(
@@ -1748,6 +1776,9 @@ const make = Effect.gen(function* () {
               },
             )
           : input.workspaceStrategy;
+      yield* refuseUnauditedWorktree(workspaceStrategy).pipe(
+        Effect.mapError(mapError(input, "provision-worktree", candidateThreadId)),
+      );
       const initialBranch = yield* Effect.interruptible(
         launchBranch(workspaceStrategy, project.workspaceRoot),
       );

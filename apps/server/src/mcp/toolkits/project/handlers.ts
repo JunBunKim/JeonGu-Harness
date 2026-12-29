@@ -110,6 +110,7 @@ function worktreeCheckHint(
     | ThreadLaunch.ThreadLaunchBranchConflictError
     | ThreadLaunch.ThreadLaunchNotRepositoryError
     | ThreadLaunch.ThreadLaunchRepositoryUnusableError
+    | ThreadLaunch.ThreadLaunchWorktreeRefusedError
     | TaskFolderError,
   strategy: { readonly startFromOrigin?: boolean | undefined },
 ) {
@@ -117,6 +118,8 @@ function worktreeCheckHint(
     return "Pass `repositories` paths from the project's tracked Git folders.";
   if (error._tag === "ThreadLaunchRepositoryUnusableError")
     return `Fix the repository's Git configuration, or use workspaceStrategy: {type: "root"}.`;
+  if (error._tag === "ThreadLaunchWorktreeRefusedError")
+    return `Use workspaceStrategy: {type: "root"} or {type: "worktree"}.`;
   if (error._tag === "ThreadLaunchNotRepositoryError")
     return `Use workspaceStrategy: {type: "root"}, or pass the projectId of a Git repository.`;
   if (error._tag === "ThreadLaunchBranchExistsError")

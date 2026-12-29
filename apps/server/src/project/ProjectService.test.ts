@@ -238,10 +238,14 @@ it.effect("an untrusted server registers only the repository it audited", () =>
     );
     yield* fs.makeDirectory(repo!);
     yield* fs.makeDirectory(other!);
+    const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
     const service = yield* ProjectService.make.pipe(
       Effect.provideService(WorkspacePaths.WorkspacePaths, {
-        ...(yield* WorkspacePaths.WorkspacePaths),
-        normalizeWorkspaceRoot: () => Effect.die("opened a folder before validating its path"),
+        ...workspacePaths,
+        normalizeWorkspaceRoot: (folder, options) =>
+          folder === repo
+            ? workspacePaths.normalizeWorkspaceRoot(folder, options)
+            : Effect.die(`opened ${folder} before validating its path`),
       }),
       Effect.provideService(ServerConfig.ServerConfig, {
         ...(yield* ServerConfig.ServerConfig),

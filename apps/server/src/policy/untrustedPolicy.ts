@@ -18,7 +18,12 @@ export const withUntrustedRestrictions = (
   if (!Arr.isReadonlyArrayNonEmpty(clients)) return undefined;
   return {
     ...(installed ?? { schemaVersion: 1, organization: "Untrusted mode" }),
-    settings: { ...installed?.settings, worktreeSubmodules: { value: "none", locked: true } },
+    settings: {
+      ...installed?.settings,
+      worktreeSubmodules: { value: "none", locked: true },
+      // The default folder is inside the session's own data folder.
+      worktreesDirectory: { value: "", locked: true },
+    },
     limits: {
       ...installed?.limits,
       clients,
