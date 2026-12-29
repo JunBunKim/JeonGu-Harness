@@ -160,7 +160,10 @@ export const queryPidTcpListeners = Effect.fn("processInspection.queryPidTcpList
 /** True only for `127.0.0.0/8`, `::1` and IPv4-mapped `127.0.0.0/8`; never for a host name. */
 export const isLoopbackAddress = (address: string): boolean => {
   const normalized = WindowsTcpListeners.normalizeIpAddress(address);
-  return normalized !== null && /^(?:127\.|::1$|::ffff:7f[0-9a-f]{2}:)/.test(normalized);
+  // Two groups must follow `ffff`: `::ffff:7f00:1:2` is an ordinary, routable address.
+  return (
+    normalized !== null && /^(?:127\.|::1$|::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$)/.test(normalized)
+  );
 };
 
 /** `listeners` is every listener `pid` owns, or null when that could not be read. */
@@ -185,9 +188,15 @@ export const verifyLoopbackOnlyListeners = Effect.fn(
   if (reason !== null) return yield* new ProcessInspectionError({ reason, pid });
 });
 
+interface ProcessEntry {
+  readonly parentPid: number;
+  /** When the process started, which tells it from a later one with its pid; null if unreadable. */
+  readonly identity: string | null;
+}
+
 export interface ProcessTreeReader {
-  /** Every running process's parent; null when the list might be incomplete. */
-  readonly readParents: HostRead<ReadonlyMap<number, number> | null>;
+  /** Every running process; null when the list might be incomplete. */
+  readonly readParents: HostRead<ReadonlyMap<number, ProcessEntry> | null>;
   /** A pid left out of the result counts as unreadable. */
   readonly readNames: (
     pids: ReadonlyArray<number>,
@@ -208,7 +217,17 @@ const environmentNames = (
 const windowsTreeReader: ProcessTreeReader = {
   readParents: Effect.gen(function* () {
     const table = yield* WindowsProcessTable.readWindowsProcessTableNative();
-    return table === null ? null : new Map(table.map(({ pid, ppid }) => [pid, ppid]));
+    if (table === null) return null;
+    const startTimes = yield* WindowsProcessEnvironment.readWindowsProcessStartTimes(
+      table.map(({ pid }) => pid),
+    );
+    return new Map(
+      table.flatMap(({ pid, ppid }) => {
+        const identity = startTimes.get(pid);
+        // A process with no entry exited after the table was read.
+        return identity === undefined ? [] : [[pid, { parentPid: ppid, identity }] as const];
+      }),
+    );
   }),
   readNames: WindowsProcessEnvironment.readWindowsProcessEnvironmentNames,
 };
@@ -235,15 +254,20 @@ const linuxTreeReader: ProcessTreeReader = {
           .slice(stat.lastIndexOf(")") + 1)
           .trim()
           .split(" ");
-        const [state, parent, threads] = [fields[0], Number(fields[1]), Number(fields[17])];
-        if (!Number.isInteger(parent) || !Number.isInteger(threads)) return [null];
+        const [state, parentPid, threads] = [fields[0], Number(fields[1]), Number(fields[17])];
+        const identity = fields[19] ?? "";
+        if (!Number.isInteger(parentPid) || !Number.isInteger(threads) || !/^\d+$/.test(identity)) {
+          return [null];
+        }
         // A main thread that exited before the others also reads as a zombie.
-        return state === "Z" && threads <= 1 ? [] : [[Number(pid), parent] as const];
+        return state === "Z" && threads <= 1
+          ? []
+          : [[Number(pid), { parentPid, identity }] as const];
       }),
       { concurrency: 16 },
     );
-    const parents = rows.flat().filter((row) => row !== null);
-    return parents.length < rows.flat().length ? null : new Map(parents);
+    const entries = rows.flat().filter((row) => row !== null);
+    return entries.length < rows.flat().length ? null : new Map(entries);
   }),
   readNames: Effect.fnUntraced(function* (pids) {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -280,17 +304,19 @@ const macTreeReader: ProcessTreeReader = {
     const result = yield* processRunner.run({
       command: "/bin/sh",
       // `ps` lists itself, and would look like a new process each time this runs inside the tree.
-      args: ["-c", "echo $$; exec ps -A -o pid=,ppid=,stat="],
+      args: ["-c", "echo $$; exec ps -A -o pid=,ppid=,stat=,lstart="],
+      // One spelling of each start time, whatever the user's language or a clock change.
+      env: { LC_ALL: "C", TZ: "UTC0" },
       timeout: COMMAND_TIMEOUT,
     });
     const [psPid, ...lines] = result.stdout.trim().split("\n");
-    const rows = lines.map((line) => /^\s*(\d+)\s+(\d+)\s+(\S+)\s*$/.exec(line));
+    const rows = lines.map((line) => /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S.*\d{4})\s*$/.exec(line));
     if (result.code !== 0 || rows.includes(null)) return null;
     return new Map(
       rows.flatMap((row) =>
         row === null || row[1] === psPid || row[3]!.startsWith("Z")
           ? []
-          : [[Number(row[1]), Number(row[2])] as const],
+          : [[Number(row[1]), { parentPid: Number(row[2]), identity: row[4]! }] as const],
       ),
     );
   }),
@@ -309,9 +335,13 @@ const macTreeReader: ProcessTreeReader = {
         })
         .pipe(
           Effect.map(
-            ({ stdout }) =>
+            ({ stdout, code }) =>
               new Map(
-                [...stdout.matchAll(/^\s*(\d+) (.*)$/gm)].map((row) => [Number(row[1]), row[2]!]),
+                // A failed `ps` can still have printed some of the rows.
+                [...(code === 0 ? stdout : "").matchAll(/^\s*(\d+) (.*)$/gm)].map((row) => [
+                  Number(row[1]),
+                  row[2]!,
+                ]),
               ),
           ),
         );
@@ -320,8 +350,10 @@ const macTreeReader: ProcessTreeReader = {
     for (const [pid, line] of yield* readCommands(["-E"])) {
       const command = commands.get(pid);
       if (command === undefined || !line.startsWith(command)) continue;
-      const environment = variableNames(line.slice(command.length).split(/\s+/));
-      names.set(pid, environmentNames(environment, true));
+      const environment = line.slice(command.length);
+      const complete = /^\s/.test(environment) && variableNames(environment.split(/\s+/)).size > 0;
+      // As in `macNames`, a renamed process can show variables among its arguments.
+      names.set(pid, environmentNames(variableNames(line.split(/\s+/)), complete));
     }
     return names;
   }),
@@ -333,18 +365,19 @@ const NATIVE_READERS: Partial<Record<NodeJS.Platform, ProcessTreeReader>> = {
   darwin: macTreeReader,
 };
 
-const processTree = (parents: ReadonlyMap<number, number>, rootPid: number) => {
+const processTree = (table: ReadonlyMap<number, ProcessEntry>, rootPid: number) => {
   const tree = new Set([rootPid]);
   // A set visits members added while it is being iterated.
   for (const pid of tree) {
-    for (const [child, parent] of parents) if (parent === pid) tree.add(child);
+    for (const [child, { parentPid }] of table) if (parentPid === pid) tree.add(child);
   }
   return [...tree];
 };
 
 /**
  * Fails unless `rootPid` and every live descendant was read and none has a forbidden variable.
- * Each pass reads the whole tree again, since a pid read earlier can belong to a new process.
+ * A process counts as read only if the lists from before and after the read show the same start
+ * time for its pid; otherwise the pid changed hands and the next pass reads its new process.
  */
 export const scanProcessTreeForbiddenEnv = Effect.fn(
   "processInspection.scanProcessTreeForbiddenEnv",
@@ -360,19 +393,20 @@ export const scanProcessTreeForbiddenEnv = Effect.fn(
     return yield* new ProcessInspectionError({ reason: "unsupported-platform", pid: rootPid });
   }
   const forbidden = new Set([...forbiddenKeys].map((key) => key.toUpperCase()));
-  const readParents = Effect.gen(function* () {
-    const parents = yield* reader.readParents.pipe(
+  const readTable = Effect.gen(function* () {
+    const table = yield* reader.readParents.pipe(
       Effect.mapError(
         (cause) => new ProcessInspectionError({ reason: "table-unreadable", pid: rootPid, cause }),
       ),
     );
-    if (parents?.has(rootPid)) return parents;
-    const reason = parents === null ? "table-unreadable" : "root-exited";
+    if (table?.has(rootPid)) return table;
+    const reason = table === null ? "table-unreadable" : "root-exited";
     return yield* new ProcessInspectionError({ reason, pid: rootPid });
   });
 
-  let tree = processTree(yield* readParents, rootPid);
+  let table = yield* readTable;
   for (let pass = 0; pass < maxPasses; pass += 1) {
+    const tree = processTree(table, rootPid);
     const environments = yield* reader
       .readNames(tree)
       .pipe(
@@ -381,7 +415,7 @@ export const scanProcessTreeForbiddenEnv = Effect.fn(
             new ProcessInspectionError({ reason: "environment-unreadable", pid: rootPid, cause }),
         ),
       );
-    const scanned = new Set<number>();
+    const scanned = new Map<number, string>();
     for (const pid of tree) {
       const found = environments.get(pid);
       if (found?.status !== "ok") continue;
@@ -389,10 +423,16 @@ export const scanProcessTreeForbiddenEnv = Effect.fn(
       if (variable !== undefined) {
         return yield* new ProcessInspectionError({ reason: "forbidden-variable", pid, variable });
       }
-      scanned.add(pid);
+      const identity = table.get(pid)?.identity ?? null;
+      if (identity !== null) scanned.set(pid, identity);
     }
-    const parents = yield* readParents;
-    const unread = tree.find((pid) => !scanned.has(pid) && parents.has(pid));
+    const before = table;
+    table = yield* readTable;
+    const isSameProcess = (pid: number) => before.get(pid)?.identity === table.get(pid)?.identity;
+    if (!isSameProcess(rootPid)) {
+      return yield* new ProcessInspectionError({ reason: "root-exited", pid: rootPid });
+    }
+    const unread = tree.find((pid) => !scanned.has(pid) && table.has(pid) && isSameProcess(pid));
     if (unread !== undefined) {
       return yield* new ProcessInspectionError({
         reason: "environment-unreadable",
@@ -400,8 +440,10 @@ export const scanProcessTreeForbiddenEnv = Effect.fn(
         cause: environments.get(unread),
       });
     }
-    tree = processTree(parents, rootPid);
-    if (tree.every((pid) => scanned.has(pid))) return { processCount: tree.length };
+    const current = processTree(table, rootPid);
+    if (current.every((pid) => scanned.has(pid) && isSameProcess(pid))) {
+      return { processCount: current.length };
+    }
   }
   return yield* new ProcessInspectionError({ reason: "tree-changing", pid: rootPid });
 });

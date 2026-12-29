@@ -13,6 +13,7 @@ const QUERY_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const KERNEL32 = "t3-peb-kernel32";
 const NTDLL = "t3-peb-ntdll";
 const PROCESS_QUERY_INFORMATION_VM_READ = 0x0410;
+const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 const PROCESS_BASIC_INFORMATION_BYTES = 48;
 const PROCESS_PARAMETERS_BYTES = 0x3f8;
 const MAX_ENV_BYTES = 0x400000;
@@ -213,6 +214,66 @@ export const readWindowsProcessEnvironmentNames = Effect.fn("windowsProcessEnvir
         return [pid, { status: "ok", names: new Set(names) }];
       }),
     );
+  },
+);
+
+/**
+ * When each process started, in 100 ns ticks. Null when that could not be read; a pid no process
+ * has is left out.
+ */
+export const readWindowsProcessStartTimes = Effect.fn("windowsProcessEnvironment.readStartTimes")(
+  function* (pids: ReadonlyArray<number>) {
+    const startTimes = new Map<number, string | null>(pids.map((pid) => [pid, null]));
+    const binding = yield* NativeBinding;
+    if (binding === null) return startTimes;
+    const { DataType, load } = binding;
+    yield* Effect.sync(() => {
+      try {
+        const started = Buffer.alloc(8);
+        const unused = Buffer.alloc(8);
+        for (const pid of startTimes.keys()) {
+          const { value: handle, errnoCode } = load({
+            library: KERNEL32,
+            funcName: "OpenProcess",
+            retType: DataType.BigInt,
+            paramsType: [DataType.U32, DataType.I32, DataType.U32],
+            paramsValue: [PROCESS_QUERY_LIMITED_INFORMATION, 0, pid],
+            errno: true,
+          }) as unknown as { readonly value: bigint; readonly errnoCode: number };
+          if (handle === 0n) {
+            if (errnoCode === ERROR_INVALID_PARAMETER) startTimes.delete(pid);
+            continue;
+          }
+          try {
+            const read = load({
+              library: KERNEL32,
+              funcName: "GetProcessTimes",
+              retType: DataType.I32,
+              paramsType: [
+                DataType.BigInt,
+                DataType.U8Array,
+                DataType.U8Array,
+                DataType.U8Array,
+                DataType.U8Array,
+              ],
+              paramsValue: [handle, started, unused, unused, unused],
+            }) as number;
+            if (read !== 0) startTimes.set(pid, String(started.readBigUInt64LE()));
+          } finally {
+            load({
+              library: KERNEL32,
+              funcName: "CloseHandle",
+              retType: DataType.I32,
+              paramsType: [DataType.BigInt],
+              paramsValue: [handle],
+            });
+          }
+        }
+      } catch {
+        // The start times not read yet stay null.
+      }
+    });
+    return startTimes;
   },
 );
 

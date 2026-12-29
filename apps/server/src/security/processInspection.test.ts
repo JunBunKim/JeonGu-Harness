@@ -19,17 +19,18 @@ import * as ProcessInspection from "./processInspection.ts";
 const host = (
   platform: NodeJS.Platform,
   options: {
-    readonly files?: Record<string, string>;
+    readonly files?: Record<string, string | (() => string)>;
     readonly fds?: Record<string, string>;
-    readonly run?: (input: ProcessRunner.ProcessRunInput) => string | null;
+    /** Standard output, with the exit code when it is not 0. */
+    readonly run?: (input: ProcessRunner.ProcessRunInput) => string | readonly [string, number];
   } = {},
 ) => {
-  const read = (method: string, value: string | undefined) =>
+  const read = (method: string, value: string | (() => string) | undefined) =>
     value === undefined
       ? Effect.fail(
           PlatformError.systemError({ _tag: "PermissionDenied", module: "FileSystem", method }),
         )
-      : Effect.succeed(value);
+      : Effect.sync(() => (typeof value === "string" ? value : value()));
   return Layer.mergeAll(
     Layer.succeed(HostProcess.Platform, platform),
     FileSystem.layerNoop({
@@ -39,11 +40,12 @@ const host = (
     }),
     Layer.succeed(ProcessRunner.ProcessRunner, {
       run: (input) => {
-        const stdout = options.run?.(input) ?? null;
+        const output = options.run?.(input) ?? "";
+        const [stdout, code] = typeof output === "string" ? [output, 0] : output;
         return Effect.succeed({
-          stdout: stdout ?? "",
+          stdout,
           stderr: "",
-          code: ChildProcessSpawner.ExitCode(stdout === null ? 1 : 0),
+          code: ChildProcessSpawner.ExitCode(code),
           timedOut: false,
           stdoutTruncated: false,
           stderrTruncated: false,
@@ -71,6 +73,26 @@ it("accepts only loopback IP addresses", () => {
   );
   expect([...reachable, ...malformed].filter(ProcessInspection.isLoopbackAddress)).toEqual([]);
 });
+
+it.effect("takes only the exact IPv4-mapped form for loopback (fail closed)", () =>
+  Effect.gen(function* () {
+    const verify = (address: string) =>
+      reasonOf(
+        ProcessInspection.verifyLoopbackOnlyListeners({
+          pid: 7,
+          expectedPort: 80,
+          listeners: [
+            { address: "127.0.0.1", port: 80 },
+            { address, port: 81 },
+          ],
+        }),
+      );
+    expect(yield* verify("::ffff:127.0.0.1")).toBe("passed");
+    expect(yield* verify("::ffff:7f00:1")).toBe("passed");
+    // A routable address: 0:0:0:0:ffff:7f00:1:2.
+    expect(yield* verify("::ffff:7f00:1:2")).toBe("non-loopback");
+  }),
+);
 
 it.effect("requires a readable, loopback-only listener list that has the expected port", () =>
   Effect.gen(function* () {
@@ -119,14 +141,19 @@ describe("queryPidTcpListeners", () => {
 
   it.effect("reads every macOS address and refuses a failed or unparseable lsof", () =>
     Effect.gen(function* () {
-      const query = (stdout: string | null) =>
+      const query = (stdout: string | readonly [string, number]) =>
         ProcessInspection.queryPidTcpListeners(7).pipe(
           Effect.provide(host("darwin", { run: () => stdout })),
         );
       const names = ["*:80", "[::]:81", "192.168.1.5:82", "[::1]:83"];
       const found = yield* query(`p7\ncnode\n${names.map((name) => `f1\nn${name}\n`).join("")}`);
       expect(found.map(({ address }) => address)).toEqual(["*", "::", "192.168.1.5", "::1"]);
-      for (const output of [null, "p7\nf1\nnsomewhere\n", "p7\nf1\n", "p8\nf1\nn[::1]:83\n"]) {
+      for (const output of [
+        ["", 1] as const,
+        "p7\nf1\nnsomewhere\n",
+        "p7\nf1\n",
+        "p8\nf1\nn[::1]:83\n",
+      ]) {
         expect(yield* reasonOf(query(output))).toBe("listeners-unreadable");
       }
     }),
@@ -139,7 +166,7 @@ describe("scanProcessTreeForbiddenEnv", () => {
   const unreadable: ProcessEnvironmentNames = { status: "unreadable", reason: "denied" };
   /** Each process list is served once, then the last one repeats. */
   const scan = (
-    tables: ReadonlyArray<Record<number, number>>,
+    tables: ReadonlyArray<Record<number, number | readonly [number, string | null]>>,
     first: Record<number, ProcessEnvironmentNames>,
     later = first,
   ) => {
@@ -147,7 +174,12 @@ describe("scanProcessTreeForbiddenEnv", () => {
     const reader: ProcessInspection.ProcessTreeReader = {
       readParents: Effect.sync(() => {
         const table = tables[Math.min(reads++, tables.length - 1)]!;
-        return new Map(Object.entries(table).map(([pid, parent]) => [Number(pid), parent]));
+        return new Map(
+          Object.entries(table).map(([pid, entry]) => {
+            const [parentPid, identity] = typeof entry === "number" ? [entry, "100"] : entry;
+            return [Number(pid), { parentPid, identity }];
+          }),
+        );
       }),
       readNames: (pids) =>
         Effect.sync(() => {
@@ -172,6 +204,10 @@ describe("scanProcessTreeForbiddenEnv", () => {
       expect(yield* scan([tree], { ...all, 1: unreadable })).toBe("environment-unreadable");
       expect(yield* scan([tree, { 1: 0, 2: 1 }], { ...all, 3: unreadable })).toBe("passed");
       expect(yield* scan([tree, { 2: 1 }], all)).toBe("root-exited");
+      expect(yield* scan([tree, { ...tree, 1: [0, "200"] }], all)).toBe("root-exited");
+      expect(yield* scan([{ ...tree, 3: [2, null] }], all)).toBe("environment-unreadable");
+      const restarts = ["1", "2", "3", "4"].map((start) => ({ 1: 0, 2: [1, start] as const }));
+      expect(yield* scan(restarts, all)).toBe("tree-changing");
       const churn = [{ 1: 0 }, { 1: 0, 2: 1 }, { 1: 0, 3: 1 }, { 1: 0, 4: 1 }];
       expect(yield* scan(churn, all)).toBe("tree-changing");
       expect(yield* scan(churn.slice(0, 3), all)).toBe("passed");
@@ -184,14 +220,40 @@ describe("scanProcessTreeForbiddenEnv", () => {
     }),
   );
 
-  const scanMac = (options: { readonly kernel?: string; readonly ps?: [string, string] }) =>
+  it.effect("inspects the process that takes over a scanned pid (fail closed)", () =>
+    Effect.gen(function* () {
+      const stat = (parent: number, start: number) =>
+        `0 (node) S ${parent} ${"0 ".repeat(15)}1 0 ${start} 0\n`;
+      let snapshots = 0;
+      const files = {
+        "/proc/1/stat": stat(0, 100),
+        // The tree keeps the same pids; only the start time shows that pid 2 was replaced.
+        "/proc/2/stat": () => stat(1, ++snapshots === 1 ? 200 : 300),
+        "/proc/1/environ": "PATH=/bin\0",
+        "/proc/2/environ": () => (snapshots === 1 ? "PATH=/bin\0" : "GH_TOKEN=x\0"),
+      };
+      const scanLinux = reasonOf(ProcessInspection.scanProcessTreeForbiddenEnv({ rootPid: 1 }));
+      const linux = host("linux", { files, fds: { "1": "", "2": "" } });
+      expect(yield* scanLinux.pipe(Effect.provide(linux))).toBe("forbidden-variable");
+    }),
+  );
+
+  const scanMac = (options: {
+    readonly kernel?: string;
+    readonly ps?: readonly [string, string];
+    readonly exitCodes?: readonly [number, number];
+  }) =>
     reasonOf(ProcessInspection.scanProcessTreeForbiddenEnv({ rootPid: 7 })).pipe(
       Effect.provide(
         host("darwin", {
-          run: ({ command, args }) =>
-            command === "/bin/sh"
-              ? "50\n    7     1 S\n   50     7 R+\n   51     7 Z\n"
-              : `    7 ${options.ps?.[args.includes("-E") ? 1 : 0]}\n`,
+          run: ({ command, args }) => {
+            const start = args.at(-1)!.includes("lstart=") ? "Mon Dec 28 21:00:00 2026" : "";
+            if (command === "/bin/sh") {
+              return `50\n    7     1 S    ${start}\n   50     7 R+   ${start}\n   51     7 Z    ${start}\n`;
+            }
+            const call = args.includes("-E") ? 1 : 0;
+            return [`    7 ${options.ps?.[call]}\n`, options.exitCodes?.[call] ?? 0];
+          },
         }),
       ),
       Effect.provideService(
@@ -229,6 +291,20 @@ describe("scanProcessTreeForbiddenEnv", () => {
         "forbidden-variable",
       );
       expect(yield* scanMac({ ps: ["node A=1", "node A=1"] })).toBe("environment-unreadable");
+    }),
+  );
+
+  it.effect("refuses a failed or ambiguous macOS ps fallback (fail closed)", () =>
+    Effect.gen(function* () {
+      const ps = ["node app.js", "node app.js PATH=/bin"] as const;
+      expect(yield* scanMac({ ps, exitCodes: [0, 1] })).toBe("environment-unreadable");
+      expect(yield* scanMac({ ps, exitCodes: [1, 0] })).toBe("environment-unreadable");
+      // A renamed process can leave part of its environment where `ps` looks for arguments.
+      expect(yield* scanMac({ ps: ["t3 GH_TOKEN=secret", "t3 GH_TOKEN=secret PATH=/bin"] })).toBe(
+        "forbidden-variable",
+      );
+      expect(yield* scanMac({ ps: ["t3", "t3x PATH=/bin"] })).toBe("environment-unreadable");
+      expect(yield* scanMac({ ps: ["t3 one", "t3 two PATH=/bin"] })).toBe("environment-unreadable");
     }),
   );
 });
