@@ -217,6 +217,7 @@ const layerSourceControlProviderRegistryTest = SourceControlProviderRegistry.lay
 );
 
 const layerPlatformTest = Layer.mergeAll(
+  DispatchPolicy.layerUncheckedForTest,
   layerProjectSetupScriptRunnerNoScript,
   layerSourceControlProviderRegistryTest,
   layerGitVcsDriverTest,

@@ -29,7 +29,7 @@ import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { editRow, makePolicyWriter } from "../../testkit/DispatchPolicyFixture.ts";
+import { editRow, layerPolicyFile, makePolicyWriter } from "../../testkit/DispatchPolicyFixture.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import { settleTurn } from "./workflowAgent.ts";
 import { type AgentModel, WorkflowAgents } from "./WorkflowAgents.ts";
@@ -227,10 +227,7 @@ it.effect("WorkflowAgentThreads enforces fail-closed DispatchPolicy and excludeF
     const path = yield* Path.Path;
     const dir = yield* fs.makeTempDirectoryScoped({ prefix: "wf-policy-" });
     const policyPath = path.join(dir, "orchestration-policy.json");
-    const policyLayer = DispatchPolicy.layerFromPath(policyPath).pipe(
-      Layer.provide(NodeServices.layer),
-    );
-    const { launched, layer } = makeHarness(policyLayer);
+    const { launched, layer } = makeHarness(layerPolicyFile(policyPath));
     const opus: AgentModel = { instanceId: "claudeAgent", model: "claude-opus-5-5" };
     const opusHigh: AgentModel = { ...opus, options: opt("effort", "high") };
     const sol: AgentModel = { instanceId: "codex", model: "gpt-6.2-sol" };
@@ -245,10 +242,10 @@ it.effect("WorkflowAgentThreads enforces fail-closed DispatchPolicy and excludeF
       const agents = yield* WorkflowAgents;
       const fail = (k: string, m: AgentModel, ex?: string) =>
         agents.start(step(k, m, ex)).pipe(Effect.flip);
-      assert.include((yield* fail("m", sol)).reason, "fail-closed");
+      yield* agents.start(step("fresh", sol));
       yield* fs.writeFileString(policyPath, "{bad");
       assert.include((yield* fail("inv", sol)).reason, "fail-closed");
-      assert.lengthOf(launched, 0);
+      assert.lengthOf(launched, 1);
 
       const editOpus = {
         defaultEffort: null,

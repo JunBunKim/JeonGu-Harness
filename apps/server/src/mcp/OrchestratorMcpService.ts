@@ -3613,7 +3613,7 @@ const make = Effect.gen(function* () {
         parent.thread.worktreePath === null &&
         parent.thread.lineage.relationshipToParent !== "subagent" &&
         scope.linkedEnvironments !== false
-          ? yield* resolveDispatchPolicy(dispatchPolicyReader, true).pipe(
+          ? yield* resolveDispatchPolicy(dispatchPolicyReader).pipe(
               Effect.map(
                 (policy) => policy?.automaticDelegation?.projectId === parent.thread.projectId,
               ),

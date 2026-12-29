@@ -726,7 +726,7 @@ const make = Effect.gen(function* () {
     if (!repositoryCheck || !clientRequestId || !task)
       return yield* invalidCheck("Missing repository check input.");
     const parent = scope.thread.threadId;
-    const policy = yield* resolveDispatchPolicy(dispatchPolicyReader, true).pipe(
+    const policy = yield* resolveDispatchPolicy(dispatchPolicyReader).pipe(
       Effect.mapError(invalidCheck),
     );
     const config = policy?.automaticDelegation;

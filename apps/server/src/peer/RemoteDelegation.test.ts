@@ -78,7 +78,7 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
-import { editRow, makePolicyWriter } from "../../testkit/DispatchPolicyFixture.ts";
+import { editRow, layerPolicyFile, makePolicyWriter } from "../../testkit/DispatchPolicyFixture.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -906,7 +906,7 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
     Layer.provide(
       options?.policyPath === undefined
         ? DispatchPolicy.layerUncheckedForTest
-        : DispatchPolicy.layerFromPath(options.policyPath).pipe(Layer.provide(NodeServices.layer)),
+        : layerPolicyFile(options.policyPath),
     ),
     Layer.provide(layerCleanGit()),
     Layer.provide(
@@ -1088,7 +1088,7 @@ const makeLaptop = (
       Layer.provide(
         policyPath === undefined
           ? DispatchPolicy.layerUncheckedForTest
-          : DispatchPolicy.layerFromPath(policyPath).pipe(Layer.provide(NodeServices.layer)),
+          : layerPolicyFile(policyPath),
       ),
       Layer.provide(NodeServices.layer),
       Layer.fresh,
