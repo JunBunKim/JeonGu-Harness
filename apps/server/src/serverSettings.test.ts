@@ -19,6 +19,7 @@ import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import { mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
 import { createModelSelection } from "@t3tools/shared/model";
 import { assert, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -40,6 +41,7 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import { resolveTelemetryStatus } from "@t3tools/shared/otelEnvironment";
+import { UntrustedRepoPath } from "./security/untrustedPath.ts";
 import * as ServerSettingsModule from "./serverSettings.ts";
 import { SECRET_REDACTED } from "./settingsSecrets.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
@@ -282,6 +284,92 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       ),
     ),
   );
+
+  it.effect("locks submodules off and drops Git credentials for an untrusted server", () => {
+    const projectId = ProjectId.make("project-untrusted");
+    const instanceId = ProviderInstanceId.make("codex");
+    const driver = ProviderDriverKind.make("codex");
+    const saved = { name: "gh_token", value: "saved", sensitive: false };
+    const kept = { name: "KEPT", value: "yes", sensitive: false };
+    const policy = {
+      schemaVersion: 1,
+      organization: "Example Corp",
+      settings: { worktreeSubmodules: { value: null, locked: true } },
+      limits: { clients: ["local-browser", "remote"] },
+    };
+    return Effect.gen(function* () {
+      const { settingsPath, stateDir } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const policyPath = `${stateDir}/policy.json`;
+      yield* fs.writeFileString(policyPath, JSON.stringify(policy));
+      yield* fs.writeFileString(
+        settingsPath,
+        JSON.stringify({
+          worktreeSubmodules: "recursive",
+          projectSettingsOverrides: { [projectId]: { worktreeSubmodules: "recursive" } },
+          providerInstances: { [instanceId]: { driver, environment: [saved, kept] } },
+        }),
+      );
+      const layerUntrustedPolicy = ManagedPolicy.layer.pipe(
+        Layer.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({ env: { T3CODE_DEV_MANAGED_POLICY_PATH: policyPath } }),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const settings = yield* service.getSettings;
+        assert.equal(settings.worktreeSubmodules, "none");
+        assert.equal(settings.projectSettingsOverrides[projectId]?.worktreeSubmodules, "none");
+        assert.deepEqual(settings.providerInstances[instanceId]?.environment, [kept]);
+
+        for (const patch of [
+          { worktreeSubmodules: "recursive" as const },
+          { worktreeSubmodules: null },
+          {
+            projectSettingsOverrides: { [projectId]: { worktreeSubmodules: "top-level" as const } },
+          },
+          {
+            providerInstances: {
+              [instanceId]: { driver, environment: [kept, { ...saved, name: "SSH_AUTH_SOCK" }] },
+            },
+          },
+        ]) {
+          const error = yield* Effect.flip(service.updateSettings(patch));
+          assert.equal(error.operation, "write-managed-setting");
+        }
+        yield* service.updateSettings({ defaultAutoPull: true });
+
+        const enforced = yield* ManagedPolicy.ManagedPolicy;
+        assert.deepEqual(enforced.summary?.limits, {
+          clients: ["local-browser"],
+          connect: false,
+          linkedEnvironments: false,
+          telemetry: false,
+          worktreeLayoutCommands: false,
+        });
+        // `t3 policy show` compares this with the installed file, not with what the session adds.
+        assert.deepEqual(enforced.installed?.settings, policy.settings);
+      }).pipe(
+        Effect.provide(
+          ServerSettingsModule.layer.pipe(
+            Layer.provide(ServerSecretStore.layer),
+            Layer.provideMerge(layerUntrustedPolicy),
+            Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
+          ),
+        ),
+      );
+    }).pipe(
+      Effect.provide(
+        ServerConfig.layerTest(
+          process.cwd(),
+          { prefix: "t3-settings-untrusted-" },
+          { untrustedRepoPath: UntrustedRepoPath.make("/repo") },
+        ),
+      ),
+    );
+  });
 
   it.effect("keeps a chosen Minimal apart from no choice through saves and a restart", () =>
     Effect.gen(function* () {

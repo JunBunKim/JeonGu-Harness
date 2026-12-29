@@ -511,6 +511,7 @@ export const layer: Layer.Layer<
     const fileSystem = yield* FileSystem.FileSystem;
     const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
     const path = yield* Path.Path;
+    const serverConfig = yield* ServerConfig.ServerConfig;
     const projects = yield* ProjectStore.ProjectStoreV2;
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     // Optional so the orchestration core keeps running without the provider registry in tests.
@@ -4088,6 +4089,7 @@ export const layer: Layer.Layer<
     const sharedCheckoutRoots = Effect.fn("ProviderTurnStartService.sharedCheckoutRoots")(
       function* (project: ProjectStore.ProjectRow, policyPaths: ReadonlyArray<string>) {
         const folders = yield* projectFolders(project).pipe(
+          Effect.provideService(ServerConfig.ServerConfig, serverConfig),
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
         );

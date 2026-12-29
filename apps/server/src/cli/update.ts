@@ -408,7 +408,11 @@ export const updateCommand = Command.make("update", {
         githubToken: Option.getOrUndefined(flags.githubToken),
       }).pipe(
         Effect.provide(
-          Layer.mergeAll(CliService.layer(config), ProcessRunner.layer, ManagedPolicy.layer),
+          Layer.mergeAll(
+            CliService.layer(config),
+            ProcessRunner.layer,
+            ManagedPolicy.layerInstalled,
+          ),
         ),
       );
     }),

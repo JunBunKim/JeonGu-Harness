@@ -33,6 +33,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { UntrustedRepoPath } from "../security/untrustedPath.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
@@ -222,6 +223,58 @@ const layerProjectServiceDependencies = Layer.mergeAll(
   Layer.provideMerge(ServerSettings.layerTest()),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "project-service-race-" })),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+
+it.effect("an untrusted server registers only the repository it audited", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "t3-audited-" }));
+    const [repo, other, missing] = ["repo", "other", "missing"].map((name) =>
+      path.join(root, name),
+    );
+    yield* fs.makeDirectory(repo!);
+    yield* fs.makeDirectory(other!);
+    const service = yield* ProjectService.make.pipe(
+      Effect.provide(WorkspacePaths.layer),
+      Effect.provideService(ServerConfig.ServerConfig, {
+        ...(yield* ServerConfig.ServerConfig),
+        untrustedRepoPath: UntrustedRepoPath.make(repo!),
+      }),
+    );
+    const projectId = ProjectId.make("project:audited");
+    const create = (workspaceRoot: string, trackedFolders: ReadonlyArray<ProjectTrackedFolder>) =>
+      service.create({
+        commandId: CommandId.make(`command:audited:${workspaceRoot}:${trackedFolders.length}`),
+        projectId,
+        title: "Audited",
+        workspaceRoot,
+        trackedFolders,
+        createWorkspaceRootIfMissing: true,
+      });
+    const tracked = [{ path: other!, name: "other" }];
+    yield* Effect.flip(create(other!, []));
+    yield* Effect.flip(create(missing!, []));
+    yield* Effect.flip(create(repo!, tracked));
+    assert.equal((yield* service.snapshot).projects.length, 0);
+    assert.isFalse(yield* fs.exists(missing!));
+    assert.equal((yield* create(repo!, [])).workspaceRoot, repo);
+
+    const update = (change: Partial<ProjectService.ProjectUpdateInput>) =>
+      service.update({
+        commandId: CommandId.make(`command:audited:${JSON.stringify(change)}`),
+        projectId,
+        ...change,
+      });
+    for (const change of [
+      { workspaceRoot: other! },
+      { trackedFolders: tracked },
+      { trackFolders: tracked },
+    ]) {
+      assert.equal((yield* Effect.flip(update(change)))._tag, "ProjectInvalidError");
+    }
+    assert.equal((yield* update({ title: "Renamed", workspaceRoot: repo! })).title, "Renamed");
+  }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );
 
 it.effect("a retry finishes saving project actions after a settings write failure", () =>

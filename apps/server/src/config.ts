@@ -9,6 +9,7 @@ import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import type { OtlpEndpointSource } from "@t3tools/contracts/server";
+import type { UntrustedRepoPath } from "./security/untrustedPath.ts";
 import { sweepStalePendingAttachments } from "./attachmentStore.ts";
 import { markNoCopyOnWrite } from "./noCopyOnWrite.ts";
 import {
@@ -112,12 +113,11 @@ export class ServerConfig extends Context.Service<
     readonly logWebSocketEvents: boolean;
     readonly tailscaleServeEnabled: boolean;
     readonly tailscaleServePort: number;
+    /** The one audited repository a `--untrusted` server may open; null for an ordinary server. */
+    readonly untrustedRepoPath: UntrustedRepoPath | null;
   }
 >()("t3/config/ServerConfig") {
-  static readonly layerTest = (
-    cwd: string,
-    baseDirOrPrefix: string | { readonly prefix: string },
-  ) => layerTest(cwd, baseDirOrPrefix);
+  static readonly layerTest = (...args: Parameters<typeof layerTest>) => layerTest(...args);
 }
 
 export const sampleRoutineSpans = (config: ServerConfig["Service"]) =>
@@ -229,6 +229,7 @@ export const ensureServerDirectories = Effect.fn(function* (derivedPaths: Server
 const makeTest = Effect.fn("ServerConfig.makeTest")(function* (
   cwd: string,
   baseDirOrPrefix: string | { readonly prefix: string },
+  overrides: Partial<ServerConfig["Service"]> = {},
 ) {
   const devUrl = undefined;
   const fs = yield* FileSystem.FileSystem;
@@ -263,6 +264,7 @@ const makeTest = Effect.fn("ServerConfig.makeTest")(function* (
     logWebSocketEvents: false,
     tailscaleServeEnabled: false,
     tailscaleServePort: 443,
+    untrustedRepoPath: null,
     port: 0,
     host: undefined,
     desktopBootstrapToken: undefined,
@@ -276,11 +278,12 @@ const makeTest = Effect.fn("ServerConfig.makeTest")(function* (
     devAllowedOrigins: [],
     noBrowser: false,
     startupPresentation: "browser",
+    ...overrides,
   });
 });
 
-export const layerTest = (cwd: string, baseDirOrPrefix: string | { readonly prefix: string }) =>
-  Layer.effect(ServerConfig, makeTest(cwd, baseDirOrPrefix));
+export const layerTest = (...args: Parameters<typeof makeTest>) =>
+  Layer.effect(ServerConfig, makeTest(...args));
 
 export const resolveStaticDir = Effect.fn(function* () {
   const { join, resolve } = yield* Path.Path;

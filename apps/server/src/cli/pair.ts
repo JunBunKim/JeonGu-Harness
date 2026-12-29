@@ -38,6 +38,7 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { withUntrustedRestrictions } from "../policy/untrustedPolicy.ts";
 import { resolveBaseDir } from "../os-jank.ts";
 import {
   type PersistedServerRuntimeState,
@@ -419,6 +420,7 @@ const makePairServerConfig = Effect.fn(function* (input: {
     logWebSocketEvents: false,
     tailscaleServeEnabled: false,
     tailscaleServePort: DEFAULT_TAILSCALE_SERVE_PORT,
+    untrustedRepoPath: null,
   });
 });
 
@@ -607,7 +609,13 @@ export const pairCommand = Command.make("pair", {
       let pairingBaseUrl: string;
       if (flags.tailscale) {
         // Serve stays on after this command exits, so refuse before turning it on.
-        const policy = yield* ManagedPolicy.ManagedPolicy.pipe(Effect.provide(ManagedPolicy.layer));
+        const installed = yield* ManagedPolicy.ManagedPolicy.pipe(
+          Effect.provide(ManagedPolicy.layerInstalled),
+        );
+        const policy =
+          target.state.untrustedMode === true
+            ? { document: withUntrustedRestrictions(installed.document) }
+            : installed;
         if (!ManagedLimits.allowsRemoteClients(policy)) {
           return yield* ManagedLimits.refuseRemoteClients(
             policy,

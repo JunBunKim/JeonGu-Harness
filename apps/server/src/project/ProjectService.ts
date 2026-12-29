@@ -39,6 +39,7 @@ import {
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import { planThreadDeletion } from "../orchestration-v2/ThreadDeletion.ts";
+import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { deletedProjectOverridePatch } from "../provider/ProjectSettingsOverrideSweep.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
@@ -216,6 +217,8 @@ export const make = Effect.gen(function* () {
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const config = yield* ServerConfig.ServerConfig;
+  const { untrustedRepoPath } = config;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
@@ -265,6 +268,7 @@ export const make = Effect.gen(function* () {
     scanningRoots.add(row.workspaceRoot);
     folderSyncDue.set(row.projectId, now + FOLDER_SYNC_INTERVAL_MS);
     const discovered = yield* discoverFolders(row.workspaceRoot).pipe(
+      Effect.provideService(ServerConfig.ServerConfig, config),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
       folderScans.withPermits(1),
@@ -345,6 +349,7 @@ export const make = Effect.gen(function* () {
   // A folder may be missing from disk: it shows as missing until it is restored or removed.
   const withDiscovered = (workspaceRoot: string, added: ReadonlyArray<ProjectTrackedFolder>) =>
     projectFolders({ workspaceRoot, trackedFolders: added }).pipe(
+      Effect.provideService(ServerConfig.ServerConfig, config),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
     );
@@ -412,6 +417,38 @@ export const make = Effect.gen(function* () {
     return yield* new ProjectInvalidError({
       projectId,
       detail: `${workspaceRoot.trim()} is inside WSL. Add it to the WSL backend instead of the Windows one.`,
+    });
+  });
+
+  /** An untrusted server opens only the repository it audited, whichever caller asks. */
+  const requireAuditedRepo = Effect.fn("ProjectService.requireAuditedRepo")(function* (
+    projectId: ProjectId,
+    change: {
+      readonly workspaceRoot?: string | undefined;
+      readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder> | undefined;
+      readonly trackFolders?: ReadonlyArray<ProjectTrackedFolder> | undefined;
+    },
+  ) {
+    if (untrustedRepoPath === null) return;
+    // Resolved again: the folder can have become a link since the audit.
+    const root =
+      change.workspaceRoot === undefined
+        ? untrustedRepoPath
+        : yield* fileSystem
+            .realPath(
+              yield* normalizeWorkspaceRoot({ projectId, workspaceRoot: change.workspaceRoot }),
+            )
+            .pipe(Effect.orElseSucceed(() => ""));
+    const added = [...(change.trackedFolders ?? []), ...(change.trackFolders ?? [])];
+    if (
+      normalizeProjectPathForComparison(root) ===
+        normalizeProjectPathForComparison(untrustedRepoPath) &&
+      added.length === 0
+    )
+      return;
+    return yield* new ProjectInvalidError({
+      projectId,
+      detail: `This untrusted session opens only ${untrustedRepoPath}. Start another one for a different folder.`,
     });
   });
 
@@ -644,6 +681,7 @@ export const make = Effect.gen(function* () {
 
   const create: ProjectService["Service"]["create"] = Effect.fn("ProjectService.create")(
     function* (input) {
+      yield* requireAuditedRepo(input.projectId, input);
       yield* rejectWslSharePath(input.projectId, input.workspaceRoot);
       const workspaceRoot = yield* normalizeWorkspaceRoot({
         projectId: input.projectId,
@@ -686,6 +724,7 @@ export const make = Effect.gen(function* () {
       if (Option.isNone(existing)) {
         return yield* new ProjectNotFoundError({ projectId: input.projectId });
       }
+      yield* requireAuditedRepo(input.projectId, input);
       const previousRoot = existing.value.workspaceRoot;
       if (input.workspaceRoot !== undefined && input.workspaceRoot !== previousRoot) {
         yield* rejectWslSharePath(input.projectId, input.workspaceRoot);

@@ -84,6 +84,7 @@ const makeConfig = (baseDir: string) =>
       logWebSocketEvents: false,
       tailscaleServeEnabled: false,
       tailscaleServePort: 443,
+      untrustedRepoPath: null,
     } satisfies ServerConfig.ServerConfig["Service"];
   });
 

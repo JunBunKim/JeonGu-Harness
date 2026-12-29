@@ -21,6 +21,7 @@ import * as ServerConfig from "../config.ts";
 import { WorkflowRolePolicyStore } from "../jeongu/workflowRolePolicy.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import { UntrustedRepoPath } from "../security/untrustedPath.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -153,6 +154,12 @@ function seededProjectStoreLayer(
   ).pipe(Layer.provide(store), Layer.provideMerge(database), Layer.orDie);
 }
 
+const layerConfig = (untrustedRepoPath: UntrustedRepoPath | null = null) =>
+  ServerConfig.layerTest(process.cwd(), { prefix: "runtime-policy-" }, { untrustedRepoPath }).pipe(
+    Layer.provide(NodeServices.layer),
+    Layer.orDie,
+  );
+
 const layerWithPolicy = (
   policy?: ManagedPolicySummary,
   options?: {
@@ -160,6 +167,7 @@ const layerWithPolicy = (
     readonly agentEnvironment?: Layer.Layer<AgentSourceControlEnvironment.AgentSourceControlEnvironment>;
     readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
     readonly trackedFolders?: ReadonlyArray<{ readonly name: string; readonly path: string }>;
+    readonly untrustedRepoPath?: UntrustedRepoPath;
   },
 ) =>
   RuntimePolicy.layerFromProjectStore.pipe(
@@ -176,6 +184,7 @@ const layerWithPolicy = (
       }),
     ),
     Layer.provide(seededProjectStoreLayer(options?.trackedFolders)),
+    Layer.provide(layerConfig(options?.untrustedRepoPath)),
   );
 
 const layerTest = layerWithPolicy();
@@ -198,6 +207,7 @@ const layerTaskFolderPolicy = layerWithPolicy(undefined, {
   trackedFolders: [{ name: "api", path: "/tracked/api" }],
   workspaceFolders: WorkspaceFolders.layer.pipe(
     Layer.provide(Layer.mergeAll(layerTaskFolderStore, layerRealGitDriver, layerTaskFolderDb)),
+    Layer.provide(layerConfig()),
     Layer.provide(NodeServices.layer),
     Layer.orDie,
   ),
@@ -247,6 +257,26 @@ it.effect(
       assert.deepEqual(ProviderAdapter.runtimePolicyEnvironment(turn), { GH_TOKEN: "work-token" });
     }).pipe(Effect.provide(layerWithPolicy(undefined, { agentEnvironment })));
   },
+);
+
+it.effect("never picks a forge account for an untrusted repository's own remote", () =>
+  Effect.gen(function* () {
+    const policy = yield* RuntimePolicy.RuntimePolicyV2;
+    const thread = makeThread({ now: yield* DateTime.now, worktreePath: null });
+    assert.isUndefined((yield* policy.resolve({ thread, modelSelection })).environment);
+  }).pipe(
+    Effect.provide(
+      layerWithPolicy(undefined, {
+        untrustedRepoPath: UntrustedRepoPath.make("/project-root"),
+        agentEnvironment: Layer.succeed(
+          AgentSourceControlEnvironment.AgentSourceControlEnvironment,
+          AgentSourceControlEnvironment.AgentSourceControlEnvironment.of({
+            forCheckout: () => Effect.succeed({ GH_TOKEN: Redacted.make("work-token") }),
+          }),
+        ),
+      }),
+    ),
+  ),
 );
 
 it.effect("leaves a provider instance's own GitHub token in charge of its agents", () =>

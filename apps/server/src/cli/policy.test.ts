@@ -26,7 +26,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))((it) => {
       const loaded = (organization: string) =>
         ManagedPolicy.loadedPolicy({
           path: "/etc/t3code/policy.json",
-          document: { schemaVersion: 1, organization },
+          installed: { schemaVersion: 1, organization },
         });
       const installed = yield* loaded("Example Corp");
       // A live server (this process) that loaded `managedPolicy`; undefined is an older server.

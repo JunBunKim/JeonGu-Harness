@@ -19,6 +19,7 @@ import {
   type SupportedLauncherProtocol,
 } from "./cloud/serviceProtocol.ts";
 import * as ProcessRunner from "./processRunner.ts";
+import { UntrustedRepoPath } from "./security/untrustedPath.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 import * as ServerRuntimeState from "./serverRuntimeState.ts";
 
@@ -227,6 +228,15 @@ describe("server ownership", () => {
       assert.equal(current.boundHost, "127.0.0.1");
       assert.isTrue(current.tailscaleServeEnabled);
       assert.isFalse(current.untrustedMode);
+      const untrusted = yield* ServerRuntimeState.makePersistedServerRuntimeState({
+        config: {
+          host: "127.0.0.1",
+          devUrl: undefined,
+          untrustedRepoPath: UntrustedRepoPath.make("/repo"),
+        },
+        port: 3773,
+      });
+      assert.isTrue((yield* persisted(untrusted)).untrustedMode);
 
       const older = Struct.omit(current, ["boundHost", "tailscaleServeEnabled", "untrustedMode"]);
       assert.deepEqual(yield* persisted(older), older);

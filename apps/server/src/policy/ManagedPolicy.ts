@@ -27,10 +27,11 @@ import {
   resolveRemotePolicy,
 } from "@t3tools/shared/managedPolicyFile";
 
-import { telemetryChannel } from "../config.ts";
+import * as ServerConfig from "../config.ts";
 import * as ManagedLimits from "./managedLimits.ts";
 import * as ManagedProviders from "./managedProviders.ts";
 import * as ManagedSettings from "./managedSettings.ts";
+import { withoutInstanceCredentials, withUntrustedRestrictions } from "./untrustedPolicy.ts";
 
 export class ManagedPolicy extends Context.Service<
   ManagedPolicy,
@@ -38,6 +39,8 @@ export class ManagedPolicy extends Context.Service<
     /** Where the policy is read from, whether or not a file exists there. */
     readonly path: string;
     readonly document: ManagedPolicyDocument | undefined;
+    /** The administrator's own document, which `document` can be stricter than in untrusted mode. */
+    readonly installed: ManagedPolicyDocument | undefined;
     readonly settings: ManagedSettings.ManagedSettings;
     readonly providers: ManagedProviders.ManagedProviders;
     /** What clients are told; absent when no policy applies. */
@@ -51,17 +54,17 @@ const encodeDocumentJson = Schema.encodeEffect(Schema.fromJsonString(ManagedPoli
 
 /** What `t3 policy show` compares to tell whether a running server loaded the installed policy. */
 export const loadedPolicy = Effect.fn("ManagedPolicy.loadedPolicy")(function* (
-  policy: Pick<ManagedPolicy["Service"], "path" | "document">,
+  policy: Pick<ManagedPolicy["Service"], "path" | "installed">,
 ) {
-  if (policy.document === undefined) return null;
-  const json = yield* encodeDocumentJson(policy.document).pipe(Effect.orDie);
+  if (policy.installed === undefined) return null;
+  const json = yield* encodeDocumentJson(policy.installed).pipe(Effect.orDie);
   const digest = yield* (yield* Digest.Digest).digest(
     Digest.sha256,
     new TextEncoder().encode(json),
   );
   return {
     source: policy.path,
-    organization: policy.document.organization,
+    organization: policy.installed.organization,
     fingerprint: Hex.encode(digest).slice(0, 12),
   };
 });
@@ -116,6 +119,7 @@ export const fromDocument = Effect.fn("ManagedPolicy.fromDocument")(function* (
     return ManagedPolicy.of({
       path,
       document: undefined,
+      installed: undefined,
       settings: ManagedSettings.unmanagedSettings,
       providers: ManagedProviders.unmanagedProviders,
       summary: undefined,
@@ -143,6 +147,7 @@ export const fromDocument = Effect.fn("ManagedPolicy.fromDocument")(function* (
   return ManagedPolicy.of({
     path,
     document,
+    installed: document,
     settings: settings.settings,
     providers: providers?.providers ?? ManagedProviders.unmanagedProviders,
     summary: {
@@ -219,11 +224,25 @@ export const load = Effect.fn("ManagedPolicy.load")(function* (path: string) {
   return yield* fromDocument(found.source, found.document);
 });
 
-const make = Effect.gen(function* () {
+const restrictToUntrusted = Effect.fn("ManagedPolicy.restrictToUntrusted")(function* (
+  installed: ManagedPolicy["Service"],
+) {
+  const restricted = yield* fromDocument(
+    installed.path,
+    withUntrustedRestrictions(installed.document),
+  );
+  return ManagedPolicy.of({
+    ...restricted,
+    installed: installed.document,
+    providers: withoutInstanceCredentials(restricted.providers),
+  });
+});
+
+const readInstalled = Effect.gen(function* () {
   // Source builds may read a policy from elsewhere so it can be tried without root. Release
   // builds never do: any override a user can set is a way around the policy.
   const devPath =
-    telemetryChannel === "dev"
+    ServerConfig.telemetryChannel === "dev"
       ? yield* Config.option(Config.String("T3CODE_DEV_MANAGED_POLICY_PATH")).pipe(
           Effect.orElseSucceed(() => Option.none<string>()),
         )
@@ -253,14 +272,26 @@ const make = Effect.gen(function* () {
   return policy;
 });
 
+const make = Effect.gen(function* () {
+  const { untrustedRepoPath } = yield* ServerConfig.ServerConfig;
+  const installed = yield* readInstalled;
+  return untrustedRepoPath === null ? installed : yield* restrictToUntrusted(installed);
+});
+
 // A single-executable server resolves packages on disk only through `require`.
 const requireForFfi = NodeModule.createRequire(import.meta.url);
 
-export const layer = Layer.effect(ManagedPolicy, make).pipe(
-  Layer.provide([
-    layerWindowsRegistry(async () => requireForFfi("ffi-rs") as typeof import("ffi-rs")),
-    FetchHttpClient.layer,
-  ]),
+const layerPolicyReader = Layer.merge(
+  layerWindowsRegistry(async () => requireForFfi("ffi-rs") as typeof import("ffi-rs")),
+  FetchHttpClient.layer,
+);
+
+/** What this server enforces: the installed policy, plus the restrictions of an untrusted session. */
+export const layer = Layer.effect(ManagedPolicy, make).pipe(Layer.provide(layerPolicyReader));
+
+/** The administrator's policy alone, for commands that run without a server's configuration. */
+export const layerInstalled = Layer.effect(ManagedPolicy, readInstalled).pipe(
+  Layer.provide(layerPolicyReader),
 );
 
 /** A policy for tests; `undefined` means unmanaged. */

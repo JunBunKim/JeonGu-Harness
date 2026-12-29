@@ -27,6 +27,7 @@ import {
   OrchestratorOutdatedModelError,
   OrchestratorRuntimeModeAboveCeilingError,
 } from "../../../orchestration-v2/Orchestrator.ts";
+import * as ServerConfig from "../../../config.ts";
 import {
   decideDispatch,
   DispatchPolicyReader,
@@ -1149,6 +1150,11 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   t3_project_create: McpToolAccess.writesEnvironment(
     ({ workspaceRoot, ...input }) =>
       Effect.gen(function* () {
+        if ((yield* ServerConfig.ServerConfig).untrustedRepoPath !== null)
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "This untrusted session opens only its one audited repository.",
+          });
         const projects = yield* Project.ProjectService;
         if (workspaceRoot === undefined) {
           // Only updates record model defaults; reject defaults that creation would silently drop.

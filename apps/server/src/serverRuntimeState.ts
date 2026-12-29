@@ -77,7 +77,9 @@ export const makePersistedServerRuntimeState = (input: {
     ServerConfig.ServerConfig["Service"],
     "host" | "privateNetworkOnly" | "devUrl"
   > &
-    Partial<Pick<ServerConfig.ServerConfig["Service"], "tailscaleServeEnabled">>;
+    Partial<
+      Pick<ServerConfig.ServerConfig["Service"], "tailscaleServeEnabled" | "untrustedRepoPath">
+    >;
   readonly port: number;
   readonly boundHost?: string;
   readonly serviceManaged?: boolean;
@@ -92,7 +94,7 @@ export const makePersistedServerRuntimeState = (input: {
     ...(input.config.tailscaleServeEnabled === undefined
       ? {}
       : { tailscaleServeEnabled: input.config.tailscaleServeEnabled }),
-    untrustedMode: false,
+    untrustedMode: input.config.untrustedRepoPath != null,
     port: input.port,
     origin: runtimeOriginForConfig(input.config, input.port),
     ...(input.config.devUrl ? { devUrl: input.config.devUrl.toString() } : {}),

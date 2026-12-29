@@ -35,6 +35,13 @@ const readWindowsPath = makeWindowsPathReader(
   async () => requireForKoffi("koffi") as typeof import("koffi"),
 );
 
+const sealedEnvironments = new WeakSet<NodeJS.ProcessEnv>();
+
+/** From now on nothing here reads the login shell or registry into `env`: untrusted mode scrubbed it. */
+export const sealEnvironment = (env: NodeJS.ProcessEnv): void => {
+  sealedEnvironments.add(env);
+};
+
 function logPathHydrationWarning(message: string, error?: unknown): void {
   process.stderr.write(
     `[server] ${message} ${error instanceof Error ? error.message : (error ?? "")}\n`,
@@ -185,6 +192,7 @@ export const fixPath = Effect.fn("fixPath")(function* (options?: {
 }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
   const platform = yield* HostProcess.Platform;
   const env = yield* HostProcess.Environment;
+  if (sealedEnvironments.has(env)) return;
 
   if (platform === "win32") {
     // Desktop already populated the child env; repeating PowerShell probes costs seconds.
@@ -270,6 +278,7 @@ export const refreshPathFromLoginShell = Effect.fn("refreshPathFromLoginShell")(
   const platform = yield* HostProcess.Platform;
   if (platform !== "darwin" && platform !== "linux") return;
   const env = yield* HostProcess.Environment;
+  if (sealedEnvironments.has(env)) return;
   const [shell] = listLoginShellCandidates(platform, env.SHELL);
   if (!shell) return;
 
@@ -302,8 +311,10 @@ export const readLoginShellVariables = Effect.fn("readLoginShellVariables")(func
   names: ReadonlyArray<string>,
 ) {
   const platform = yield* HostProcess.Platform;
+  const env = yield* HostProcess.Environment;
   if (names.length === 0 || (platform !== "darwin" && platform !== "linux")) return {};
-  const [shell] = listLoginShellCandidates(platform, (yield* HostProcess.Environment).SHELL);
+  if (sealedEnvironments.has(env)) return {};
+  const [shell] = listLoginShellCandidates(platform, env.SHELL);
   if (!shell) return {};
   const output = yield* readLoginShellOutput(shell, names).pipe(
     Effect.catchCause((cause) =>
@@ -320,6 +331,7 @@ export const readLoginShellVariables = Effect.fn("readLoginShellVariables")(func
 export const refreshWindowsPath = Effect.fn("refreshWindowsPath")(function* () {
   if ((yield* HostProcess.Platform) !== "win32") return false;
   const env = yield* HostProcess.Environment;
+  if (sealedEnvironments.has(env)) return false;
   const readEnvironment = yield* WindowsShellEnvironment;
   const { PATH: registryPath } = yield* readEnvironment(["PATH"], { loadProfile: false }).pipe(
     Effect.provideService(WindowsPathRegistry, readWindowsPath),
