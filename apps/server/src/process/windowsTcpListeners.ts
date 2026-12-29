@@ -122,6 +122,12 @@ const readNativeWindowsTcpListeners = (
   }
 };
 
+/** Null unless the text is a pid as Windows prints one: 32 bits, with no leading zero. */
+const parseWindowsPid = (text: string | undefined): number | null => {
+  const pid = /^(?:0|[1-9]\d{0,9})$/.test(text ?? "") ? Number(text) : null;
+  return pid !== null && pid <= 0xffff_ffff ? pid : null;
+};
+
 const parseWindowsTcpListenerLine = (line: string): WindowsTcpListener | null => {
   // Foreign port `:0` identifies a listening TCP socket regardless of Windows locale.
   const fields = line.trim().split(/\s+/);
@@ -134,8 +140,7 @@ const parseWindowsTcpListenerLine = (line: string): WindowsTcpListener | null =>
   if (address === null) return null;
   const port = Number(localEndpoint.slice(lastColon + 1));
   if (!Number.isInteger(port) || port <= 0 || port >= 65536) return null;
-  const pid = Number(fields.at(-1));
-  return { address, port, pid: Number.isInteger(pid) && pid > 0 ? pid : null };
+  return { address, port, pid: parseWindowsPid(fields.at(-1)) || null };
 };
 
 /** Whether a line has no TCP row, or one whose every column reads as `netstat -ano` writes it. */
@@ -155,7 +160,7 @@ const isWholeNetstatLine = (line: string): boolean => {
     isEndpoint(local, false) &&
     isEndpoint(foreign, true) &&
     rest.length === 2 &&
-    /^\d+$/.test(rest[1]!)
+    parseWindowsPid(rest[1]) !== null
   );
 };
 

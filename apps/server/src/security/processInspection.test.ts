@@ -67,34 +67,18 @@ const reasonOf = <A, R>(effect: Effect.Effect<A, ProcessInspection.ProcessInspec
 
 it("accepts only loopback IP addresses", () => {
   const loopback = ["127.0.0.1", "127.9.8.7", "::1", "[::1]", "0:0:0:0:0:0:0:1"];
-  const mapped = ["::ffff:127.0.0.1", "[::ffff:7f01:203]"];
+  const mapped = ["::ffff:127.0.0.1", "::ffff:7f00:1", "[::ffff:7f01:203]"];
   const reachable = ["0.0.0.0", "::", "[::]", "*", "192.168.1.5", "::ffff:0.0.0.0", "fe80::1"];
+  // An ordinary address that only starts like the mapped form: 0:0:0:0:ffff:7f00:1:2.
+  const lookalike = "::ffff:7f00:1:2";
   const malformed = ["", "localhost", "127.1", "127.0.0.1.evil.com", "::ffff:7f0:1", "[]", "::1]"];
   expect([...loopback, ...mapped].filter((a) => !ProcessInspection.isLoopbackAddress(a))).toEqual(
     [],
   );
-  expect([...reachable, ...malformed].filter(ProcessInspection.isLoopbackAddress)).toEqual([]);
+  expect(
+    [...reachable, lookalike, ...malformed].filter(ProcessInspection.isLoopbackAddress),
+  ).toEqual([]);
 });
-
-it.effect("takes only the exact IPv4-mapped form for loopback (fail closed)", () =>
-  Effect.gen(function* () {
-    const verify = (address: string) =>
-      reasonOf(
-        ProcessInspection.verifyLoopbackOnlyListeners({
-          pid: 7,
-          expectedPort: 80,
-          listeners: [
-            { address: "127.0.0.1", port: 80 },
-            { address, port: 81 },
-          ],
-        }),
-      );
-    expect(yield* verify("::ffff:127.0.0.1")).toBe("passed");
-    expect(yield* verify("::ffff:7f00:1")).toBe("passed");
-    // A routable address: 0:0:0:0:ffff:7f00:1:2.
-    expect(yield* verify("::ffff:7f00:1:2")).toBe("non-loopback");
-  }),
-);
 
 it.effect("requires a readable, loopback-only listener list that has the expected port", () =>
   Effect.gen(function* () {
@@ -184,11 +168,13 @@ it.effect("refuses netstat rows it cannot read in full (strict framing)", () =>
       "TCP  192.168.1.5:81  0.0.0.0:  LISTENING  7",
       "TCP  192.168.1.5:81  0.0.0.0:00  LISTENING  7",
       "TCP  192.168.1.5:81  0.0.0.0:0  LISTENING",
+      "TCP  192.168.1.5:81  0.0.0.0:0  LISTENING  4294967296",
+      "TCP  192.168.1.5:81  0.0.0.0:0  LISTENING  9007199254740993",
       "TCP  192.168.1.5:81",
       "TCP  ???:81  1.1.1.1:443  ESTABLISHED  7",
     ];
     for (const row of malformed) {
-      expect(yield* reasonOf(query(`  ${row}\r\n`)), row).toBe("listeners-unreadable");
+      expect.soft(yield* reasonOf(query(`  ${row}\r\n`)), row).toBe("listeners-unreadable");
     }
   }),
 );
@@ -368,7 +354,7 @@ describe("scanProcessTreeForbiddenEnv", () => {
       );
       // The title filled the space of all three arguments.
       const filled = `${start}a title as long as the arguments\0`;
-      expect(yield* scanMac({ kernel: `${filled}GH_TOKEN=x\0A=1\0B=2\0C=3\0` })).toBe(
+      expect(yield* scanMac({ kernel: `${filled}GH_TOKEN=x\0A=1\0PATH=/bin\0` })).toBe(
         "forbidden-variable",
       );
       expect(yield* scanMac({ kernel: `${start}node\0app.js\0MODE=dev\0` })).toBe(
@@ -407,7 +393,7 @@ describe("scanProcessTreeForbiddenEnv", () => {
         expect(yield* scanMac({ kernel: start + argv + apple }), JSON.stringify(argv)).toBe(
           "environment-unreadable",
         );
-        const variables = "HOME=/\0PATH=/bin\0LANG=C\0";
+        const variables = "HOME=/\0LANG=C\0PATH=/bin\0";
         expect(
           yield* scanMac({ kernel: start + argv + variables + apple }),
           JSON.stringify(argv),
@@ -417,10 +403,17 @@ describe("scanProcessTreeForbiddenEnv", () => {
           JSON.stringify(argv),
         ).toBe("forbidden-variable");
       }
-      expect(yield* scanMac({ kernel: `${start}${empty[0]}MODE=dev\0${apple}` })).toBe("passed");
-      expect(yield* scanMac({ kernel: `${start}${empty[0]}MODE=dev\0PATH=/b` })).toBe(
-        "environment-unreadable",
-      );
+      const unproven = {
+        "blank first argument": "\x01\0\0\0/bin/node\0\0\0\0pfz=0x1\0ptr_munge=0x2\0",
+        "no arguments": "\0\0\0\0/bin/node\0\0PATH=/bin\0\0pfz=0x1\0",
+        // Skipping three arguments skips `PATH` too, and an argument may be spelled the same way.
+        "PATH among the arguments": `${start}${filled}PATH=/bin\0HOME=/\0LANG=C\0${apple}`,
+        "no PATH": `${start}${empty[0]}MODE=dev\0${apple}`,
+        "cut inside a value": `${start}${empty[0]}MODE=dev\0PATH=/b`,
+      };
+      for (const [name, kernel] of Object.entries(unproven)) {
+        expect.soft(yield* scanMac({ kernel }), name).toBe("environment-unreadable");
+      }
     }),
   );
 });

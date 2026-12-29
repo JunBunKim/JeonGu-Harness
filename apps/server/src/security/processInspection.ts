@@ -292,21 +292,17 @@ const linuxTreeReader: ProcessTreeReader = {
 const macNames = ({ argumentCount, text }: MacProcessEnvironment.MacProcessArguments) => {
   const entries = text.split("\0").slice(1);
   const firstArgument = entries.findIndex((entry) => entry !== "");
-  const afterArguments = firstArgument + argumentCount;
-  const tail = entries.slice(afterArguments);
+  const tail = firstArgument < 0 ? [] : entries.slice(firstArgument + argumentCount);
   const start = tail.findIndex((entry) => entry !== "");
   const length = start < 0 ? -1 : tail.slice(start).indexOf("");
   // An empty entry ends the environment; the kernel's own `name=value` strings come after it.
   const environment = length < 0 ? [] : tail.slice(start, start + length);
-  const found = variableNames(environment);
-  // Setting `process.title` rewrites the arguments as one entry and pads what is left with empty
-  // ones, so an empty entry before this block can be padding or the end of an empty environment.
-  // `PATH` tells them apart, since the kernel has no string by that name.
-  const isBoundaryCertain =
-    start === 0 && !entries.slice(firstArgument, afterArguments).includes("");
+  // Blank arguments, and the padding `process.title` leaves behind, hide where the environment
+  // starts, so this block could be the kernel's. `PATH` rules that out: no kernel string has it.
   const complete =
+    argumentCount > 0 &&
     environment.every((entry) => entry.includes("=")) &&
-    (isBoundaryCertain ? found.size > 0 : found.has("PATH"));
+    variableNames(environment).has("PATH");
   // A long title can also push variables into the skipped entries, so every entry is searched.
   return environmentNames(variableNames(entries), complete);
 };
