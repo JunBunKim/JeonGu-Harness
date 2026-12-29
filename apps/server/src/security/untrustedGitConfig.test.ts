@@ -11,7 +11,8 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { it } from "../testUtils/overlappingIt.ts";
-import { auditUntrustedRepo } from "./untrustedGitConfig.ts";
+import { auditUntrustedRepo, validateManagedWorktree } from "./untrustedGitConfig.ts";
+import { UntrustedRepoPath } from "./untrustedPath.ts";
 
 const write = (path: string, content: string | Uint8Array) =>
   Effect.promise(async () => {
@@ -107,6 +108,46 @@ const EXECUTABLE = {
 };
 
 describe("untrustedGitConfig", () => {
+  it.effect("accepts only worktrees of the audited repository", () =>
+    Effect.gen(function* () {
+      const { root, repo, audit } = yield* makeFixture;
+      const git = yield* audit();
+      const { SystemRoot = "" } = yield* HostProcess.Environment;
+      const identity = ["-c", "user.name=a", "-c", "user.email=a@example.test"];
+      const run = (cwd: string, ...args: ReadonlyArray<string>) =>
+        runGit(git, cwd, [...identity, ...args], { SystemRoot }).pipe(
+          Effect.tap((code) => Effect.sync(() => expect(code, args.join(" ")).toBe(0))),
+        );
+      const worktrees = NodePath.join(root, "worktrees");
+      const at = (...names: ReadonlyArray<string>) => NodePath.join(worktrees, ...names);
+      const other = NodePath.join(root, "other");
+      for (const folder of [other, at("empty"), at("standalone"), at("copied")]) {
+        yield* Effect.promise(() => NodeFSP.mkdir(folder, { recursive: true }));
+      }
+      for (const source of [repo, other]) {
+        yield* run(source, "init", "--quiet");
+        yield* run(source, "commit", "--quiet", "--allow-empty", "-m", "initial");
+      }
+      yield* run(repo, "worktree", "add", "--quiet", at("repo", "own"));
+      yield* run(repo, "worktree", "add", "--quiet", NodePath.join(root, "outside"));
+      yield* run(other, "worktree", "add", "--quiet", at("foreign"));
+      yield* run(at("standalone"), "init", "--quiet");
+      const pointer = yield* Effect.promise(() => NodeFSP.readFile(at("repo", "own", ".git")));
+      yield* write(at("copied", ".git"), pointer);
+
+      const validate = (audited: string, folder: string) =>
+        validateManagedWorktree(worktrees, UntrustedRepoPath.make(audited), folder);
+      expect(yield* validate(repo, at("repo", "own"))).toBe(at("repo", "own"));
+      // The audited checkout can be a linked worktree itself.
+      const outside = NodePath.join(root, "outside");
+      expect(yield* validate(outside, at("repo", "own"))).toBe(at("repo", "own"));
+      for (const folder of ["empty", "standalone", "foreign", "copied", "repo"].map((n) => at(n))) {
+        expect((yield* Effect.flip(validate(repo, folder))).reason, folder).toBe("not-managed");
+      }
+      expect((yield* Effect.flip(validate(repo, outside))).reason).toBe("not-managed");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("refuses settings that run programs, in every file Git may read", () =>
     Effect.gen(function* () {
       const { root, git, refusal, refusalOf } = yield* makeFixture;

@@ -4,6 +4,7 @@ import { it } from "@effect/vitest";
 import * as NodeTls from "node:tls";
 import * as NodeCrypto from "node:crypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Cause from "effect/Cause";
 import * as FileSystem from "effect/FileSystem";
@@ -92,6 +93,28 @@ describe("DesktopTelemetryReceiver", () => {
       expect(NodeTls.getCACertificates("default")).toEqual([]);
       expect(environment.NODE_EXTRA_CA_CERTS).toBe(certificatePath);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("leaves an untrusted server's hardened environment and TLS trust alone", () =>
+    Effect.gen(function* () {
+      const environment: NodeJS.ProcessEnv = { PATH: "/scrubbed", GIT_CONFIG_COUNT: "9" };
+      const hardened = { ...environment };
+      HostProcess.sealEnvironment(environment);
+      const trusted = NodeTls.getCACertificates("default");
+      yield* makeApplyDesktopShellEnvironmentSnapshot(
+        environment,
+        "darwin",
+      )({
+        version: 1,
+        type: "shellEnvironment",
+        platform: "darwin",
+        discovered: true,
+        profileKnown: true,
+        environment: { PATH: "/fresh/bin", NODE_EXTRA_CA_CERTS: "/fresh/ca.pem" },
+      });
+      expect(environment).toEqual(hardened);
+      expect(NodeTls.getCACertificates("default")).toEqual(trusted);
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect.each([

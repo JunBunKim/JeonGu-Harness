@@ -293,8 +293,10 @@ it.live("opens only the audited repository and its own worktrees on an untrusted
         });
         const linked = path.join(worktreesDir, "linked");
         yield* Effect.promise(() => NodeFSP.symlink(outside, linked, "junction"));
+        const empty = path.join(worktreesDir, "empty");
+        yield* fs.makeDirectory(empty);
 
-        for (const [index, worktreePath] of [outside, linked, repo].entries()) {
+        for (const [index, worktreePath] of [outside, linked, empty, repo].entries()) {
           const workspaceStrategy = { type: "existing_worktree", worktreePath } as const;
           const thread = `thread:refused:${index}`;
           const checked = yield* Effect.flip(

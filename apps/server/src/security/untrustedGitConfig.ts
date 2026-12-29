@@ -15,6 +15,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import {
   assertNoNestedReposOrSubmodules,
   inspectLocalPath,
+  isInside,
   readDisk,
   resolveSafeGitExecutable,
   scrubPathForUntrusted,
@@ -41,6 +42,7 @@ const REFUSALS = {
   "include-too-deep": "the config includes are nested too deeply",
   "executable-config": "the config runs a program that cannot be switched off",
   "unsupported-location": "a folder above it has a name that Git's search limit cannot hold",
+  "not-managed": "the folder is not a worktree this session made of the checked repository",
   "isolation-not-empty": "the Git isolation folder is not empty",
 } as const;
 type Refusal = keyof typeof REFUSALS;
@@ -98,7 +100,11 @@ const readStableFile = Effect.fnUntraced(function* (raw: string, maxBytes: numbe
 });
 
 /** Takes the target exactly as Git does: trimming it would inspect a different folder. */
-const followPointer = Effect.fnUntraced(function* (file: string, prefix: string) {
+const followPointer = Effect.fnUntraced(function* (
+  file: string,
+  prefix: string,
+  expected: "folder" | "file" = "folder",
+) {
   const { path, bytes } = yield* readStableFile(file, MAX_POINTER_BYTES);
   const text = bytes.toString("utf8");
   const line = text.replace(/\r?\n$/u, "");
@@ -106,8 +112,50 @@ const followPointer = Effect.fnUntraced(function* (file: string, prefix: string)
   if (!line.startsWith(prefix) || target === "" || /[\r\n]/u.test(target))
     return yield* refuse("malformed-pointer", path);
   const raw = joinUncollapsed(NodePath.dirname(path), target);
-  return { folder: yield* inspectLocalPath(raw, "folder"), text };
+  return { target: yield* inspectLocalPath(raw, expected), text };
 });
+
+/** The Git folder a checkout uses and the one it shares with other worktrees; null without one. */
+const resolveGitFolders = Effect.fnUntraced(function* (root: UntrustedRepoPath) {
+  const dotGit = NodePath.join(root, ".git");
+  const info = yield* lstatIfPresent(dotGit);
+  if (info === null) return null;
+  const linked = !info.isDirectory();
+  const git = linked
+    ? yield* followPointer(dotGit, "gitdir: ")
+    : { target: yield* inspectLocalPath(dotGit, "folder"), text: "" };
+  const pointer = NodePath.join(git.target, "commondir");
+  const common = (yield* lstatIfPresent(pointer))
+    ? yield* followPointer(pointer, "")
+    : { target: git.target, text: "" };
+  return { linked, git, common };
+});
+
+/**
+ * Accepts only a linked worktree of the audited repository inside this server's own worktrees
+ * folder. Each side must name the other, so neither a copied pointer nor a planted folder passes.
+ */
+export const validateManagedWorktree = Effect.fn("untrustedGitConfig.validateManagedWorktree")(
+  function* (worktreesDir: string, auditedRepo: UntrustedRepoPath, raw: string) {
+    const worktree = yield* validateUntrustedRepoPath(raw);
+    const root = yield* validateUntrustedRepoPath(worktreesDir);
+    if (worktree === root || !(yield* isInside(root, worktree)))
+      return yield* refuse("not-managed", raw);
+    const own = yield* resolveGitFolders(worktree);
+    const audited = yield* resolveGitFolders(auditedRepo);
+    if (
+      own === null ||
+      audited === null ||
+      !own.linked ||
+      own.common.target !== audited.common.target ||
+      NodePath.dirname(own.git.target) !== NodePath.join(audited.common.target, "worktrees")
+    )
+      return yield* refuse("not-managed", raw);
+    const back = yield* followPointer(NodePath.join(own.git.target, "gitdir"), "", "file");
+    if (back.target !== NodePath.join(worktree, ".git")) return yield* refuse("not-managed", raw);
+    return worktree;
+  },
+);
 
 const folderIdentity = (path: string) =>
   readDisk(path, () => NodeFSP.lstat(path, { bigint: true })).pipe(
@@ -118,26 +166,19 @@ const folderIdentity = (path: string) =>
 const resolveUntrustedGitConfigRoots = Effect.fn("untrustedGitConfig.resolveRoots")(function* (
   repoRoot: UntrustedRepoPath,
 ) {
-  const dotGit = NodePath.join(repoRoot, ".git");
-  const info = yield* lstatIfPresent(dotGit);
-  if (info === null) return { roots: [], state: "" };
-  const git = info.isDirectory()
-    ? { folder: yield* inspectLocalPath(dotGit, "folder"), text: "" }
-    : yield* followPointer(dotGit, "gitdir: ");
-  const pointer = NodePath.join(git.folder, "commondir");
-  const common = (yield* lstatIfPresent(pointer))
-    ? yield* followPointer(pointer, "")
-    : { folder: git.folder, text: "" };
+  const folders = yield* resolveGitFolders(repoRoot);
+  if (folders === null) return { roots: [], state: "" };
+  const { git, common } = folders;
   const roots: Array<string> = [];
-  for (const folder of new Set([common.folder, git.folder])) {
+  for (const folder of new Set([common.target, git.target])) {
     for (const name of ["config", "config.worktree"]) {
       const root = NodePath.join(folder, name);
       if (yield* lstatIfPresent(root)) roots.push(root);
     }
   }
-  const identities = yield* Effect.forEach([git.folder, common.folder], folderIdentity);
+  const identities = yield* Effect.forEach([git.target, common.target], folderIdentity);
   // Pointer files are never empty, and neither they nor paths may contain NUL.
-  const steps = [git.text, git.folder, common.text, common.folder, ...identities, ...roots];
+  const steps = [git.text, git.target, common.text, common.target, ...identities, ...roots];
   return { roots, state: steps.join("\0") };
 });
 

@@ -82,7 +82,7 @@ import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as ServerConfig from "../config.ts";
-import { validateManagedWorktree } from "../security/untrustedPath.ts";
+import { validateManagedWorktree } from "../security/untrustedGitConfig.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
@@ -524,7 +524,7 @@ const make = Effect.gen(function* () {
     function* (strategy: ThreadLaunchWorkspaceStrategy) {
       if (untrustedRepoPath === null || strategy.type !== "existing_worktree") return;
       const { worktreePath } = strategy;
-      yield* validateManagedWorktree(worktreesDir, worktreePath).pipe(
+      yield* validateManagedWorktree(worktreesDir, untrustedRepoPath, worktreePath).pipe(
         Effect.mapError((cause) => new ThreadLaunchWorktreeRefusedError({ worktreePath, cause })),
       );
     },

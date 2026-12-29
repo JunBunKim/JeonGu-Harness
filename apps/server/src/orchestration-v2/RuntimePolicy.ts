@@ -14,7 +14,7 @@ import * as ServerConfig from "../config.ts";
 import * as WorkflowRolePolicy from "../jeongu/workflowRolePolicy.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { validateManagedWorktree } from "../security/untrustedPath.ts";
+import { validateManagedWorktree } from "../security/untrustedGitConfig.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
@@ -224,7 +224,9 @@ export const layerFromProjectStore: Layer.Layer<
           ));
         // Threads reach here from every client, tool and retry, so an unaudited folder stops here.
         if (untrustedRepoPath !== null && cwd !== untrustedRepoPath) {
-          yield* validateManagedWorktree(worktreesDir, cwd).pipe(Effect.mapError(resolveErr));
+          yield* validateManagedWorktree(worktreesDir, untrustedRepoPath, cwd).pipe(
+            Effect.mapError(resolveErr),
+          );
         }
         const disableAutoMemory =
           (input.thread.lineage.relationshipToParent === "subagent" &&

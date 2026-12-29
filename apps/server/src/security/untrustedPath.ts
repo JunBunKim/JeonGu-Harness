@@ -22,7 +22,6 @@ const REFUSALS = {
   indeterminate: "Windows could not report the drive type or file attributes",
   "wrong-type": "the path is not the expected kind of file or folder",
   "nested-repository": "the folder contains a nested repository or checked-out submodule",
-  "not-managed": "the folder is not a worktree this session made",
   "git-not-found": "no safe git executable is on the scrubbed PATH",
   unreadable: "the path could not be read",
 } as const;
@@ -172,7 +171,7 @@ export const inspectLocalPath = Effect.fnUntraced(function* (
 });
 
 /** Whether `folder` is `root` or below it; both are canonical. */
-const isInside = Effect.fnUntraced(function* (root: string, folder: string) {
+export const isInside = Effect.fnUntraced(function* (root: string, folder: string) {
   const platform = yield* HostProcess.Platform;
   const path = hostPath(platform === "win32");
   const fold = (value: string) => (platform === "linux" ? value : value.toLowerCase());
@@ -186,17 +185,6 @@ export const validateUntrustedRepoPath = Effect.fn("untrustedPath.validateRepoPa
 ) {
   return UntrustedRepoPath.make(yield* inspectLocalPath(raw, "folder"));
 });
-
-/** Accepts only a folder inside this server's own worktrees folder, with no link on the way. */
-export const validateManagedWorktree = Effect.fn("untrustedPath.validateManagedWorktree")(
-  function* (worktreesDir: string, raw: string) {
-    const worktree = yield* validateUntrustedRepoPath(raw);
-    const root = yield* validateUntrustedRepoPath(worktreesDir);
-    if (worktree === root || !(yield* isInside(root, worktree)))
-      return yield* refuse("not-managed", raw);
-    return worktree;
-  },
-);
 
 /**
  * Refuses a `.git` entry of any kind below the root's own. The root's `.git` is walked too: a

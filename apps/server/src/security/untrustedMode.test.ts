@@ -1,3 +1,6 @@
+// oxlint-disable effecttsgo/node-builtin-import -- FileSystem cannot create a junction.
+import * as NodeFSP from "node:fs/promises";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
@@ -12,14 +15,20 @@ import {
 } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Runtime from "effect/Runtime";
 
 import * as ServerConfig from "../config.ts";
 import { fixPath, PosixShellProbe, refreshWindowsPath } from "../os-jank.ts";
 import { providerHostEnvironment } from "../policy/managedProviders.ts";
 import { resolveSafeGitExecutable, validateUntrustedRepoPath } from "./untrustedPath.ts";
-import { assertNoAmbientCredentials, enterUntrustedMode } from "./untrustedMode.ts";
+import {
+  assertNoAmbientCredentials,
+  enterUntrustedMode,
+  pathForAuditedGit,
+} from "./untrustedMode.ts";
 
 it.effect("exits 78 while any spelling of a Git credential is in the environment", () =>
   Effect.gen(function* () {
@@ -33,6 +42,35 @@ it.effect("exits 78 while any spelling of a Git credential is in the environment
     }
     yield* start({ PATH: "/bin", GITHUB_ACTIONS: "true" });
   }),
+);
+
+it.effect("drops every other folder with a Git, the system's own included", () =>
+  Effect.gen(function* () {
+    const hardened = yield* pathForAuditedGit(
+      "/usr/bin:/opt/git/bin:/opt/tools:/unreadable",
+      "/opt/git/bin/git",
+    );
+    assert.equal(hardened, "/opt/git/bin:/opt/tools");
+  }).pipe(
+    Effect.provideService(HostProcess.Platform, "linux"),
+    Effect.provide(
+      Layer.merge(
+        Path.layer,
+        FileSystem.layerNoop({
+          exists: (file) =>
+            file.startsWith("/unreadable")
+              ? Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "PermissionDenied",
+                    module: "FileSystem",
+                    method: "exists",
+                  }),
+                )
+              : Effect.succeed(["/usr/bin/git", "/opt/git/bin/git"].includes(file)),
+        }),
+      ),
+    ),
+  ),
 );
 
 it.layer(NodeServices.layer)("enterUntrustedMode", (it) => {
@@ -112,6 +150,23 @@ it.layer(NodeServices.layer)("enterUntrustedMode", (it) => {
       assert.equal(launched.GIT_CONFIG_COUNT, hardened.GIT_CONFIG_COUNT);
       assert.isUndefined(launched.GIT_SSH_COMMAND);
       assert.equal(launched.KEPT, "yes");
+    }),
+  );
+
+  it.effect("refuses a data folder that a link leads out of", () =>
+    Effect.gen(function* () {
+      const { fs, path, root, repo, enter } = yield* makeFixture;
+      const elsewhere = path.join(root, "elsewhere");
+      yield* fs.makeDirectory(elsewhere);
+      for (const linked of ["worktrees", "userdata"]) {
+        const home = `linked-${linked}`;
+        yield* fs.makeDirectory(path.join(root, home));
+        yield* Effect.promise(() =>
+          NodeFSP.symlink(elsewhere, path.join(root, home, linked), "junction"),
+        );
+        const error = yield* Effect.flip(enter(repo, home));
+        assert.propertyVal(error, "reason", "reparse-point", linked);
+      }
     }),
   );
 

@@ -49,6 +49,9 @@ const requireFreshState = Effect.fnUntraced(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  // Git would follow a link here and put the worktrees outside the session's data folder.
+  yield* validateUntrustedRepoPath(config.stateDir);
+  yield* validateUntrustedRepoPath(config.worktreesDir);
   const state = yield* fs.readDirectory(path.dirname(config.dbPath));
   const used =
     state.some((name) => /^(?:state(?:v2)?\.sqlite|\.v2-import-)/iu.test(name)) ||
@@ -82,11 +85,11 @@ const spawnedGit = Effect.fnUntraced(function* (env: NodeJS.ProcessEnv) {
   return yield* fs.realPath(command).pipe(Effect.orElseSucceed(() => null));
 });
 
-// Later on PATH their `git` is out of reach, and without them a shell has no `ls` or `env`.
-const SYSTEM_DIRECTORIES: ReadonlySet<string> = new Set(["/usr/bin", "/bin"]);
-
-/** Puts the audited Git first and drops folders that hold another one. */
-const pathForAuditedGit = Effect.fnUntraced(function* (
+/**
+ * Puts the audited Git first and drops every folder that holds another one, system folders
+ * included: were the audited file removed, commands must fail instead of running an unchecked Git.
+ */
+export const pathForAuditedGit = Effect.fnUntraced(function* (
   scrubbedPath: string,
   gitExecutable: string,
 ) {
@@ -99,12 +102,10 @@ const pathForAuditedGit = Effect.fnUntraced(function* (
   const others = yield* Effect.filter(
     scrubbedPath.split(delimiter).filter((folder) => folder !== "" && folder !== gitFolder),
     (folder) =>
-      SYSTEM_DIRECTORIES.has(folder)
-        ? Effect.succeed(true)
-        : Effect.forEach(names, (name) => fs.exists(path.join(folder, name))).pipe(
-            Effect.map((found) => !found.includes(true)),
-            Effect.orElseSucceed(() => false),
-          ),
+      Effect.forEach(names, (name) => fs.exists(path.join(folder, name))).pipe(
+        Effect.map((found) => !found.includes(true)),
+        Effect.orElseSucceed(() => false),
+      ),
     { concurrency: 8 },
   );
   return [gitFolder, ...others].join(delimiter);

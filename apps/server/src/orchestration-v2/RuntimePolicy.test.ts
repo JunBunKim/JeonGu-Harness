@@ -15,6 +15,8 @@ import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as DateTime from "effect/DateTime";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -125,6 +127,7 @@ const layerWorkspaceFoldersTest = (onLookup?: () => void) =>
 
 function seededProjectStoreLayer(
   trackedFolders: ReadonlyArray<{ readonly name: string; readonly path: string }> = [],
+  workspaceRoot = "/project-root",
 ) {
   const database = SqlitePersistence.layerMemory;
   const store = ProjectStore.layer.pipe(Layer.provide(database));
@@ -146,7 +149,7 @@ function seededProjectStoreLayer(
         payload: {
           projectId,
           title: "Project",
-          workspaceRoot: "/project-root",
+          workspaceRoot,
           defaultModelSelection: null,
           scripts: [],
           trackedFolders: [...trackedFolders],
@@ -189,7 +192,12 @@ const layerWithPolicy = (
         subscribeChanges: Effect.never,
       }),
     ),
-    Layer.provide(seededProjectStoreLayer(options?.trackedFolders)),
+    Layer.provide(
+      seededProjectStoreLayer(
+        options?.trackedFolders,
+        options?.config?.untrustedRepoPath ?? undefined,
+      ),
+    ),
     Layer.provide(
       options?.config === undefined
         ? layerConfig(options?.untrustedRepoPath)
@@ -294,27 +302,41 @@ it.effect("refuses a turn outside an untrusted server's repository and worktrees
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const base = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "policy-cwd-" }));
+    const repo = path.join(base, "repo");
     const config = yield* ServerConfig.ServerConfig.pipe(
       Effect.provide(
-        ServerConfig.layerTest(base, base, {
-          untrustedRepoPath: UntrustedRepoPath.make("/project-root"),
-        }),
+        ServerConfig.layerTest(base, base, { untrustedRepoPath: UntrustedRepoPath.make(repo) }),
       ),
     );
     const managed = path.join(config.worktreesDir, "repo", "branch");
+    const empty = path.join(config.worktreesDir, "empty");
     const outside = path.join(base, "outside");
     const linked = path.join(config.worktreesDir, "linked");
-    yield* fs.makeDirectory(managed, { recursive: true });
-    yield* fs.makeDirectory(outside);
+    for (const folder of [repo, empty, outside]) yield* fs.makeDirectory(folder);
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const identity = ["-c", "user.name=a", "-c", "user.email=a@example.test"];
+    for (const args of [
+      ["init", "--quiet"],
+      [...identity, "commit", "--quiet", "--allow-empty", "-m", "initial"],
+      ["worktree", "add", "--quiet", managed],
+    ]) {
+      assert.equal(yield* spawner.exitCode(ChildProcess.make("git", args, { cwd: repo })), 0);
+    }
     yield* Effect.promise(() => NodeFSP.symlink(outside, linked, "junction"));
     yield* Effect.gen(function* () {
       const policy = yield* RuntimePolicy.RuntimePolicyV2;
       const now = yield* DateTime.now;
       const resolve = (worktreePath: string | null) =>
         policy.resolve({ thread: makeThread({ now, worktreePath }), modelSelection });
-      assert.equal((yield* resolve(null)).cwd, "/project-root");
+      assert.equal((yield* resolve(null)).cwd, repo);
       assert.equal((yield* resolve(managed)).cwd, managed);
-      for (const cwd of [outside, linked, config.worktreesDir, path.join(managed, "missing")]) {
+      for (const cwd of [
+        outside,
+        linked,
+        empty,
+        config.worktreesDir,
+        path.join(managed, "missing"),
+      ]) {
         assert.equal((yield* Effect.flip(resolve(cwd)))._tag, "RuntimePolicyResolveError", cwd);
       }
     }).pipe(Effect.provide(layerWithPolicy(undefined, { config })));
