@@ -2519,6 +2519,14 @@ export const layerServerConfigWsRpc = (options: {
             ? {}
             : { managedPolicy: serverSettings.managedPolicy }),
           documentsWorkFolder: yield* safetyFloorSettings.getState,
+          ...(config.untrustedRepoPath === null
+            ? {}
+            : {
+                untrustedMode: {
+                  repositoryPath: config.untrustedRepoPath,
+                  worktreeSubmodulesLocked: "none" as const,
+                },
+              }),
           shellResumeCompletionMarker: true,
           shellThreadFamilies: true,
           threadLinkMetadata: true,

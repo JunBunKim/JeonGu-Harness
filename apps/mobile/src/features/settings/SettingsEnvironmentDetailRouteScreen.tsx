@@ -10,6 +10,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
+import { getUntrustedModeState } from "@t3tools/client-runtime/untrusted-mode";
 import { sessionPermissionsUnavailableMessage } from "@t3tools/shared/authScopeOptions";
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
@@ -36,6 +37,7 @@ import { ListRow } from "../../components/ui/ListRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
+import { UntrustedModeSection } from "./components/UntrustedModeSection";
 import {
   canMaintainEnvironment,
   canUpdateEnvironmentProvider,
@@ -109,6 +111,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   const capabilities = config?.environment.capabilities;
   const managedPolicy = config?.managedPolicy;
   const supportUrl = managedPolicy?.supportUrl;
+  const untrustedMode = connected ? getUntrustedModeState(config) : null;
   // The server refuses checks and installs; say so instead of offering them.
   const updatesDenial = managedUpdatesDenial(managedPolicy, messages);
   const parsedError = error ? splitMoreInfoLink(error) : null;
@@ -304,6 +307,9 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
             {notice ? <Text className="px-2 text-sm text-foreground-muted">{notice}</Text> : null}
             {config && !outdated ? (
               <>
+                {untrustedMode ? (
+                  <UntrustedModeSection headingLabel={null} state={untrustedMode} />
+                ) : null}
                 <SettingsSection title="JeonGu">
                   <View className="gap-1 p-4">
                     <Text className="text-base text-foreground">

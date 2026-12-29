@@ -1059,6 +1059,15 @@ describe("sparse ServerSettings wire encoding", () => {
         providers: [{ ...provider, catalogDigest: "cat-digest-2" }],
       }),
     ).not.toBe(baseDigest);
+    const untrustedMode = { repositoryPath: "/repo", worktreeSubmodulesLocked: "none" } as const;
+    const untrustedConfig = { ...baseConfig, untrustedMode };
+    expect(serverConfigSnapshotDigest(untrustedConfig)).not.toBe(baseDigest);
+    expect(
+      expandSnapshotUnchangedConfig(
+        untrustedConfig,
+        serverConfigSnapshotUnchangedEvent(untrustedConfig),
+      ).untrustedMode,
+    ).toEqual(untrustedMode);
 
     const rebuilt = expandSnapshotUnchangedConfig(
       clientCachedConfig,

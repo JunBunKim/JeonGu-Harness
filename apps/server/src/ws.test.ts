@@ -123,12 +123,14 @@ import {
   initialThreadStreamState,
 } from "../../../packages/client-runtime/src/state/threadStream.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
+import * as ServerConfig from "./config.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
+import { UntrustedRepoPath } from "./security/untrustedPath.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
@@ -2244,6 +2246,36 @@ it.effect(
       assert.deepEqual(yield* takeSnapshotFolder(optedInEvents), saved);
     }).pipe(Effect.scoped, Effect.provide(Layer.fresh(layerConfigSources))),
 );
+
+it.effect("the server config names the audited repository only in an untrusted session", () => {
+  const repo = UntrustedRepoPath.make("/projects/audited");
+  const configFrom = (untrustedRepoPath: UntrustedRepoPath | null) => {
+    const id = "untrusted-mode-test";
+    const serverConfig = Layer.effect(
+      ServerConfig.ServerConfig,
+      Effect.map(ServerConfig.ServerConfig, (config) => ({ ...config, untrustedRepoPath })),
+    );
+    return Effect.gen(function* () {
+      const client = yield* RpcTest.makeClient(pickWsRpcs([WS_METHODS.serverGetConfig]));
+      return yield* client[WS_METHODS.serverGetConfig]({});
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        makeServerConfigRpcLayer(id, [AuthOrchestrationReadScope]).pipe(
+          Layer.provide(Layer.merge(layerServerConfigRpcServices(id), serverConfig)),
+          Layer.merge(RpcAuthorization.layer([AuthOrchestrationReadScope])),
+        ),
+      ),
+    );
+  };
+  return Effect.gen(function* () {
+    assert.deepEqual((yield* configFrom(repo)).untrustedMode, {
+      repositoryPath: repo,
+      worktreeSubmodulesLocked: "none",
+    });
+    assert.notProperty(yield* configFrom(null), "untrustedMode");
+  }).pipe(Effect.provide(Layer.fresh(layerConfigSources)));
+});
 
 it.effect("access changes made while the snapshot loads reach the client after it", () =>
   Effect.gen(function* () {

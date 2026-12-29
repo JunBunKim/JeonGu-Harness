@@ -863,6 +863,13 @@ export const SafetyFloorDocumentsState = Schema.Struct({
 });
 export type SafetyFloorDocumentsState = typeof SafetyFloorDocumentsState.Type;
 
+/** The one repository an `--untrusted` session is pinned to, and the protection it cannot turn off. */
+export const ServerUntrustedModeState = Schema.Struct({
+  repositoryPath: TrimmedNonEmptyString,
+  worktreeSubmodulesLocked: Schema.Literal("none"),
+});
+export type ServerUntrustedModeState = typeof ServerUntrustedModeState.Type;
+
 export const ServerSetDocumentsWorkFolderInput = Schema.Struct({
   documentsWorkFolder: DocumentsWorkFolder,
 });
@@ -1314,6 +1321,8 @@ export const ServerConfig = Schema.Struct({
   managedPolicy: Schema.optionalKey(ManagedPolicySummary),
   /** The Documents folder agents may work in. Older servers omit it. */
   documentsWorkFolder: Schema.optionalKey(SafetyFloorDocumentsState),
+  /** Present only in an `--untrusted` session. */
+  untrustedMode: Schema.optional(ServerUntrustedModeState),
   shellResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
   /**
    * The shell can leave idle subagent children out of snapshots (`omitIdleSubagents`), and
