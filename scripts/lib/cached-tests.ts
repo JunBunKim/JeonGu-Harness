@@ -32,6 +32,9 @@ interface TaskRunSummary {
 // Inspect with `vp run -vv` (each cached run's inputs) or `vp run --dry-run --json` (would it hit).
 const includeMarker = "T3_CACHED_TEST_INCLUDE";
 
+/** Names the folder where a test run leaves its records for check:changed. */
+export const testResultsDirectory = "T3_TEST_RESULTS";
+
 /** The literal `test.include` for a generated cached test command, or undefined for any other run. */
 export async function cachedTestInclude(
   env = process.env,
@@ -228,7 +231,7 @@ export function readCachedTests(
               output: [],
               // Vite+ withholds GITHUB_* from cached tasks; Vitest needs these for CI annotations
               // and the job summary.
-              untrackedEnv: ["GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY"],
+              untrackedEnv: ["GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY", testResultsDirectory],
             }
           : false,
       };

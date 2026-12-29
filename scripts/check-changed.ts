@@ -4,8 +4,8 @@
 // affected packages and their dependents, the test files beside the changed files, and
 // the cross-file checks those miss (agent context budget, React Compiler
 // coverage of the changed client files).
-// A dependency change also gets the unused-patch install check below. CI still
-// runs the full test suites and the jobs listed in the summary.
+// A change to what gets installed also gets the unused-patch install check below.
+// CI still runs the full test suites and the jobs listed in the summary.
 //
 //   vp run check:changed                  compare against the closest merge base with any remote main,
 //                                         or with local main too when there is no origin remote
@@ -24,9 +24,11 @@
 // run's summary.
 //
 // On Windows the check step runs in batches, and the summary names knip as not
-// run instead of failing on it.
+// run instead of failing on it. A test listed in known-failures.windows.json may
+// fail with its listed error; every other test must pass.
 import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
+import * as NodeUtil from "node:util";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -57,8 +59,15 @@ import {
   LEGACY_WEB_TIMER_ALLOWLIST_CEILING,
 } from "../oxlint-plugin-t3code/allowlistMonotonic.ts";
 import { vitePlusCommand } from "./check-changed-command.ts";
-import { testReport, testReportHeader } from "./lib/cached-tests.ts";
+import { testReport, testReportHeader, testResultsDirectory } from "./lib/cached-tests.ts";
+import {
+  judgeTests,
+  KNOWN_FAILURES_PATH,
+  readKnownFailures,
+  TestRunRecord,
+} from "./lib/known-failures.ts";
 import { enterWorkload } from "./lib/windows-workload.ts";
+import { INSTALL_FIELD } from "./readiness.ts";
 
 const ALLOWLIST_PATH = "oxlint-plugin-t3code/legacy-mock-soup-allowlist.json";
 const WEB_TIMER_ALLOWLIST_PATH = "oxlint-plugin-t3code/legacy-web-timer-allowlist.json";
@@ -210,6 +219,13 @@ const CacheEntry = Schema.fromJsonString(
 const decodeCacheEntry = Schema.decodeEffect(CacheEntry);
 const encodeCacheEntry = Schema.encodeEffect(CacheEntry);
 
+const decodeTestRunRecord = Schema.decodeEffect(Schema.fromJsonString(TestRunRecord));
+const decodeManifest = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
+// What pnpm reads from a manifest beyond the fields it records for an install.
+const PNPM_FIELDS = new Set(["packageManager", "pnpm", "overrides", "resolutions"]);
+
 const collectBytes = (stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>) =>
   Stream.runCollect(stream).pipe(Effect.map((chunks) => Buffer.concat(chunks)));
 
@@ -266,7 +282,8 @@ const INPUT_CATEGORY_LABELS = {
 } as const;
 
 type InputCategory = keyof typeof INPUT_CATEGORY_LABELS;
-export type InputCategoryDigests = Readonly<Record<InputCategory, string>>;
+type FileDigests = Readonly<Record<string, string>>;
+export type InputCategoryDigests = Readonly<Record<InputCategory, FileDigests>>;
 
 const classifyIgnoredInput = (file: string) => {
   if (file.endsWith("/")) return "untracked" as const;
@@ -275,13 +292,16 @@ const classifyIgnoredInput = (file: string) => {
   return "env" as const;
 };
 
-export const changedInputCategories = (
-  before: InputCategoryDigests,
-  after: InputCategoryDigests,
-): ReadonlyArray<string> =>
-  (Object.keys(INPUT_CATEGORY_LABELS) as ReadonlyArray<InputCategory>)
-    .filter((category) => before[category] !== after[category])
-    .map((category) => INPUT_CATEGORY_LABELS[category]);
+export const changedInputs = (before: InputCategoryDigests, after: InputCategoryDigests) =>
+  (Object.keys(INPUT_CATEGORY_LABELS) as ReadonlyArray<InputCategory>).flatMap((category) => {
+    const files = Object.keys({ ...before[category], ...after[category] }).filter(
+      (file) => before[category][file] !== after[category][file],
+    );
+    return files.length > 0 ? [{ label: INPUT_CATEGORY_LABELS[category], files }] : [];
+  });
+
+// The astro check step writes these itself, so the first run in a new checkout creates them.
+const writtenByCheck = /(^|\/)\.astro\//;
 
 // Pathspecs don't stop git from walking an ignored directory, and on Windows it follows pnpm's
 // junctions in node_modules until MAX_PATH. `--directory` lists one without entering it.
@@ -455,20 +475,20 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ) === "1";
   const hashFiles = Effect.fn("checkChanged.hashFiles")(function* (
     fileList: ReadonlyArray<string>,
-    prefix?: Uint8Array,
+    gitRecords: ReadonlyArray<string> = [],
   ) {
-    const hash = NodeCrypto.createHash("sha256");
-    if (prefix) hash.update(prefix);
-    for (const file of fileList) {
-      hash.update(`\0${file}\0`);
+    const digests: Record<string, string> = {};
+    for (const [index, file] of fileList.entries()) {
+      const hash = NodeCrypto.createHash("sha256").update(`${gitRecords[index] ?? ""}\0`);
       // Untracked nested repositories are listed as directories.
       const info = yield* Effect.option(fs.stat(inRoot(file)));
       if (Option.isSome(info) && info.value.type === "File") {
         const bytes = yield* fs.readFile(inRoot(file));
         hash.update(`${bytes.length}\0`).update(bytes);
       }
+      digests[file] = hash.digest("hex");
     }
-    return hash.digest("hex");
+    return digests;
   });
   const inputSnapshot = Effect.gen(function* () {
     const flags = ["--no-renames", "--no-ext-diff", "--no-textconv", base, "--"];
@@ -485,8 +505,14 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       records.length % 2 !== 0 ||
       records.some((value, i) => (i % 2 ? value.includes("\uFFFD") : !regular.test(value)));
     const tracked = needsPatch
-      ? yield* hashFiles(yield* changedFiles, yield* git(root, ["diff", "--binary", ...flags]))
-      : yield* hashFiles(paths, raw);
+      ? {
+          ...(yield* hashFiles(yield* changedFiles)),
+          "(git diff)": NodeCrypto.hash("sha256", yield* git(root, ["diff", "--binary", ...flags])),
+        }
+      : yield* hashFiles(
+          paths,
+          records.filter((_, i) => i % 2 === 0),
+        );
     const ignored = yield* ignoredCheckInputs(root);
     const byCategory = {
       untracked: [...(yield* untrackedFiles)],
@@ -511,7 +537,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       `${process.version}\0${base}\0${ci}\0${allowUpstreamAllowlistRefresh ? "1" : ""}\0${input.noTests ? "no-tests" : ""}\0`,
     );
     for (const category of Object.keys(INPUT_CATEGORY_LABELS) as ReadonlyArray<InputCategory>) {
-      keyHash.update(`${category}:${categories[category]}\0`);
+      keyHash.update(`${category}\0`);
+      for (const [file, digest] of Object.entries(categories[category])) {
+        keyHash.update(`${file}\0${digest}\0`);
+      }
     }
     return { key: keyHash.digest("hex"), categories };
   });
@@ -527,10 +556,12 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     yield* Console.log("  cache: hit");
     return true;
   }
+  // Listed again after the snapshot, so a file added in between is either checked or seen as a change.
+  files = yield* listChangedFiles;
 
   // Output is piped, so keep the colors a terminal would get.
   const env = process.stdout.isTTY ? { FORCE_COLOR: "1" } : {};
-  const vp = (args: ReadonlyArray<string>, cwd = root) =>
+  const vp = (args: ReadonlyArray<string>, cwd = root, extraEnv: Record<string, string> = {}) =>
     Effect.scoped(
       Effect.gen(function* () {
         const runArgs = yield* Effect.try({
@@ -544,7 +575,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         const handle = yield* spawner.spawn(
           ChildProcess.make(command, commandArgs, {
             cwd,
-            env,
+            env: { ...env, ...extraEnv },
             extendEnv: true,
             forceKillAfter: "5 seconds",
           }),
@@ -598,6 +629,34 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
 
   const present = yield* Effect.filter(files, (file) => fs.exists(inRoot(file)));
   const code = present.filter((file) => CODE.test(file));
+  const knownFailures =
+    platform === "win32" && !input.noTests && (yield* fs.exists(inRoot(KNOWN_FAILURES_PATH)))
+      ? yield* readKnownFailures(yield* fs.readFileString(inRoot(KNOWN_FAILURES_PATH)))
+      : undefined;
+  const metFailures: Array<string> = [];
+  const idleFailures: Array<string> = [];
+  const testStep = (
+    name: string,
+    args: ReadonlyArray<string>,
+    picked: ReadonlyArray<string>,
+  ): Step<never> => {
+    if (!knownFailures) return { ...command(name, args), serial: true };
+    const run = Effect.gen(function* () {
+      const results = yield* fs.makeTempDirectoryScoped({ prefix: "t3-test-results-" });
+      const { ok, output } = yield* vp(args, root, { [testResultsDirectory]: results });
+      const records = yield* Effect.forEach(yield* fs.readDirectory(results), (file) =>
+        fs.readFileString(path.join(results, file)).pipe(Effect.flatMap(decodeTestRunRecord)),
+      );
+      const { met, idle, report } = judgeTests(knownFailures, picked, records, ok);
+      metFailures.push(...met);
+      idleFailures.push(...idle);
+      return report ? { ok: false, output: `${output}\n${report}` } : { ok: true, output };
+    }).pipe(
+      Effect.scoped,
+      Effect.catch((error) => Effect.succeed({ ok: false, output: error.message })),
+    );
+    return { name, run, serial: true, missingReport: testReport([], picked) };
+  };
   const packages = readWorkspace();
   const { affected, outputs } = decide(files, packages, false);
 
@@ -679,15 +738,32 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
 
   // A version bump can leave a patch unused, causing pnpm to reject the install
   // with ERR_PNPM_UNUSED_PATCH. Check it here as Release Smoke does in CI.
+  const changesInstall = Effect.fnUntraced(function* (manifest: string) {
+    const before = yield* git(root, ["show", `${base}:${manifest}`]).pipe(
+      Effect.flatMap((stdout) => decodeManifest(stdout.toString())),
+      Effect.option,
+    );
+    const after = yield* fs
+      .readFileString(inRoot(manifest))
+      .pipe(Effect.flatMap(decodeManifest), Effect.option);
+    if (Option.isNone(before) || Option.isNone(after)) return true;
+    return Object.keys({ ...before.value, ...after.value }).some(
+      (key) =>
+        (INSTALL_FIELD.test(key) || PNPM_FIELDS.has(key)) &&
+        !NodeUtil.isDeepStrictEqual(before.value[key], after.value[key]),
+    );
+  });
+  const manifests = files.filter((file) => path.basename(file) === "package.json");
+  const installManifests = yield* Effect.filter(manifests, changesInstall);
   const runPatchCheck = files.some(
     (file) =>
+      installManifests.includes(file) ||
       file === "pnpm-workspace.yaml" ||
       file === "pnpm-lock.yaml" ||
       file === ".pnpmfile.cjs" ||
       file.startsWith("patches/") ||
       file.startsWith("apps/mobile/deps/") ||
-      file.startsWith("apps/web/deps/") ||
-      path.basename(file) === "package.json",
+      file.startsWith("apps/web/deps/"),
   );
 
   // Resolve without the lockfile in a temp copy to preserve the working tree and lockfile.
@@ -905,12 +981,19 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...(!input.noTests && serverTests.length > 0
       ? [
           {
-            ...command(`server test (${serverTests.length} files)`, [
-              "run",
-              "test:cached",
-              ...serverTests,
-            ]),
-            serial: true,
+            ...testStep(
+              `server test (${serverTests.length} files)`,
+              [
+                "run",
+                "test:cached",
+                ...serverTests,
+                // A replayed pass leaves no record of single tests.
+                ...serverTests.flatMap((file) =>
+                  knownFailures?.some((entry) => entry.file === file) ? ["--uncached", file] : [],
+                ),
+              ],
+              serverTests,
+            ),
             missingReport: testReport([], serverTests),
           },
         ]
@@ -918,15 +1001,11 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     // From the repo root, the root vite.config.ts hands each file to its package's config.
     ...(!input.noTests && otherTests.length > 0
       ? [
-          {
-            ...command(`test (${otherTests.length} files)`, [
-              "test",
-              "run",
-              "--passWithNoTests",
-              ...otherTests,
-            ]),
-            serial: true,
-          },
+          testStep(
+            `test (${otherTests.length} files)`,
+            ["test", "run", "--passWithNoTests", ...otherTests],
+            otherTests,
+          ),
         ]
       : []),
     ...(!input.noTests && nodeTests.length > 0
@@ -994,21 +1073,34 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   if (input.noTests) {
     summary.push('  tests skipped (--no-tests): run focused vp test run <file> -t "<name>"');
   }
-  if (!runPatchCheck) summary.push("  unused patch check skipped: no dependency files changed");
+  if (knownFailures)
+    summary.push(`  known failures met: ${metFailures.length} (${KNOWN_FAILURES_PATH})`);
+  for (const test of idleFailures)
+    summary.push(`  listed as a known failure, but did not run: ${test}`);
+  if (!runPatchCheck)
+    summary.push(
+      manifests.length > 0
+        ? "  unused patch check skipped: the package.json edits don't change what gets installed"
+        : "  unused patch check skipped: no dependency files changed",
+    );
   if (!runKnip) summary.push("  knip skipped: no code or manifest changed");
   if (platform === "win32") {
     if (runKnip) summary.push("  knip (unused code): not run here, needs more than 8 GB");
   }
   yield* Console.log(`\n${summary.join("\n")}`);
 
-  if (results.some((result) => result.outcome !== "pass")) return false;
-  // Recompute after a passing run so edits made during it are never cached as passing.
+  const passed = results.every((result) => result.outcome === "pass");
   const after = yield* inputSnapshot;
-  if (after.key !== snapshot.key) {
-    const changed = changedInputCategories(snapshot.categories, after.categories);
-    yield* Console.log(`  pass not cached: ${changed.join(", ")} changed during the run`);
-    return true;
+  const changed = changedInputs(snapshot.categories, after.categories);
+  if (changed.length > 0) {
+    const edited = changed.some(({ files }) => files.some((file) => !writtenByCheck.test(file)));
+    const names = changed.map(({ label, files }) => `${label} (${files.join(", ")})`).join(", ");
+    yield* Console.log(
+      `  ${edited ? "FAIL: this result covers no single version" : "pass not cached"}: ${names} changed during the run`,
+    );
+    return passed && !edited;
   }
+  if (!passed) return false;
   // Write then rename, so a concurrent run never reads half a file.
   const temp = `${cachePath}.${process.pid}`;
   const cachedOk = yield* Effect.gen(function* () {

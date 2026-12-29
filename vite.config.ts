@@ -1,10 +1,14 @@
-import "vite-plus/test/config";
+import { configDefaults } from "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Vite loads this config before Effect services are available.
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { remoteCacheUrl } from "./infra/task-cache/src/remoteCache.ts";
-import { cachedTestInclude, cachedTestTasks } from "./scripts/lib/cached-tests.ts";
+import {
+  cachedTestInclude,
+  cachedTestTasks,
+  testResultsDirectory,
+} from "./scripts/lib/cached-tests.ts";
 import { cliTestFiles, severalServerTests } from "./scripts/lib/cli-test-files.ts";
 import { testWorkerLimit } from "./packages/shared/src/testing/workerLimit.ts";
 import legacyMockSoupAllowlist from "./oxlint-plugin-t3code/legacy-mock-soup-allowlist.json" with { type: "json" };
@@ -374,7 +378,22 @@ export default defineConfig({
     ...testWorkerLimit(),
     environment: "node",
     // Fixture subprocesses must not inherit the outer task runner’s cache policy.
-    env: { VP_REMOTE_CACHE: "off", VP_REMOTE_CACHE_URL: "", T3_CACHED_TEST_INCLUDE: "" },
+    env: {
+      VP_REMOTE_CACHE: "off",
+      VP_REMOTE_CACHE_URL: "",
+      T3_CACHED_TEST_INCLUDE: "",
+      [testResultsDirectory]: "",
+    },
+    ...(process.env[testResultsDirectory]
+      ? {
+          reporters: [
+            ...configDefaults.reporters,
+            NodeURL.fileURLToPath(
+              new URL("./scripts/lib/test-results-reporter.ts", import.meta.url),
+            ),
+          ],
+        }
+      : {}),
     include: cachedInclude ?? ["**/*.{test,spec,story}.?(c|m)[jt]s?(x)"],
     exclude: TEST_EXCLUDE,
     hookTimeout: 60_000,

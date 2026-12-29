@@ -17,7 +17,9 @@ import {
   readRunSummary,
   settledTasks,
   testReport,
+  testResultsDirectory,
 } from "./lib/cached-tests.ts";
+import type { TestRunRecord } from "./lib/known-failures.ts";
 import { shardedTestFiles } from "./lib/sharded-tests.ts";
 import { enterWorkload } from "./lib/windows-workload.ts";
 
@@ -183,6 +185,16 @@ async function runCachedTests(requestFile: string) {
     if (pending.length > 0) console.log(`Continuing with the other ${pending.length} test files`);
   }
   if (pending.length > 0) status ||= 1;
+  const results = process.env[testResultsDirectory];
+  if (results) {
+    const record: TestRunRecord = {
+      files: [],
+      passed: passed.flatMap((task) => taskFiles.get(task.task_name) ?? []),
+      errors: [],
+      exitCode: 0,
+    };
+    NodeFS.writeFileSync(NodePath.join(results, "cached.json"), JSON.stringify(record));
+  }
   const cacheRunMs = performance.now() - started;
   if (verifyHits > 0) {
     const rank = (task: string) =>

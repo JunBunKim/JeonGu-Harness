@@ -15,7 +15,7 @@ import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
-  changedInputCategories,
+  changedInputs,
   compactStepOutput,
   comparisonBase,
   runSteps,
@@ -23,6 +23,7 @@ import {
   type Step,
 } from "./check-changed.ts";
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
+import { judgeTests, type KnownFailure, type TestRunRecord } from "./lib/known-failures.ts";
 
 describe("check:changed", () => {
   it.effect(
@@ -216,8 +217,11 @@ function launcherFixture() {
     "scripts/check-changed.ts",
     "scripts/check-changed-command.ts",
     "scripts/lib/cached-tests.ts",
+    "scripts/lib/known-failures.ts",
     "scripts/lib/windows-workload.ts",
     "scripts/lib/workload-memory.ts",
+    "scripts/readiness.ts",
+    "scripts/shared-store.ts",
     ".github/scripts/ci-changes.cjs",
     "oxlint-plugin-t3code/allowlistMonotonic.ts",
   ]) {
@@ -444,18 +448,26 @@ it("extracts the first diagnostic line in compactStepOutput and handles non-diag
   expect(split).toContain("14 lines omitted");
 });
 
-it("names changed cache categories", () => {
+it("names changed inputs", () => {
   const base: InputCategoryDigests = {
-    tracked: "a",
-    untracked: "a",
-    generated: "a",
-    declarations: "a",
-    env: "a",
-    install: "a",
+    tracked: { "a.ts": "1", "b.ts": "1" },
+    untracked: {},
+    generated: {},
+    declarations: { "c.d.ts": "1" },
+    env: {},
+    install: {},
   };
-  expect(changedInputCategories(base, { ...base, declarations: "b", generated: "b" })).toEqual([
-    "generated files",
-    "declarations",
+  expect(
+    changedInputs(base, {
+      ...base,
+      tracked: { "a.ts": "2", "b.ts": "1" },
+      untracked: { "new.ts": "1" },
+      declarations: {},
+    }),
+  ).toEqual([
+    { label: "tracked files", files: ["a.ts"] },
+    { label: "untracked files", files: ["new.ts"] },
+    { label: "declarations", files: ["c.d.ts"] },
   ]);
 });
 
@@ -484,6 +496,52 @@ it("--compact omits passing step output, shows failing diagnostics, preserves ex
   expect(cached.status, cached.stdout + cached.stderr).toBe(0);
   expect(cached.stdout).toContain("Nothing changed since the last passing run.");
   expect(cached.stdout).toContain("  cache: hit");
+});
+
+it("accepts a known failure only with its listed error, and only when everything else reported", () => {
+  const file = "a.test.ts";
+  const listed: KnownFailure = {
+    file,
+    test: "links",
+    error: ["Error: EPERM '{{temp}}\\\\x-{{random}}' in {{time}}", "at link();"],
+    why: "Windows",
+  };
+  const error = ["Error: EPERM '{{temp}}\\\\x-aB3dE6' in 12ms", "at link();"];
+  const test = { name: "links", state: "failed" as const, error };
+  const judge = (
+    tests: TestRunRecord["files"][number]["tests"],
+    record: Partial<TestRunRecord> = {},
+    broken: ReadonlyArray<string> = [],
+  ) =>
+    judgeTests(
+      [listed, { ...listed, file: "not-picked.test.ts" }],
+      [file, "b.test.ts"],
+      [
+        {
+          files: [{ file, tests, broken }],
+          passed: ["b.test.ts"],
+          errors: [],
+          exitCode: 1,
+          ...record,
+        },
+      ],
+      false,
+    ).report;
+
+  expect(judge([test])).toBeUndefined();
+  for (const [report, problem] of [
+    [judge([{ ...test, name: "other" }]), "failed: a.test.ts > other"],
+    [judge([{ ...test, error: [error[0]!, "at other();"] }]), "another error than listed"],
+    [judge([{ ...test, error: [...error, "Error: a second one"] }]), "another error than listed"],
+    [judge([{ ...test, state: "passed", error: [] }], { exitCode: 0 }), "passed, so take it off"],
+    [judge([test], {}, ["Error: hook"]), "failed outside its tests: a.test.ts"],
+    [judge([test], { errors: ["Error: loose"] }), "error outside every test file: Error: loose"],
+    [judge([test], { passed: [] }), "no result (never ran, or was stopped): b.test.ts"],
+    [judge([], { files: [], passed: [file, "b.test.ts"], exitCode: 0 }), "stopped): a.test.ts"],
+    [judge([test], { exitCode: 134 }), "exit code 134"],
+  ] as const) {
+    expect(report).toContain(problem);
+  }
 });
 
 it("fails React Compiler coverage when the -t filter ran no test", () => {
@@ -582,7 +640,7 @@ it("--format rebuilds the check plan after formatting so concurrent edits are ch
   expect(checkFmtCall?.args).toContain(added);
 });
 
-it("reports which input category changed when files mutate during a passing run", () => {
+it("fails and names the files that change during a passing run", () => {
   using project = launcherFixture();
   project.write(".gitignore", "node_modules/\nrecords/\ndist/\n");
   project.write(project.source, "export const value = 2;\n");
@@ -591,8 +649,8 @@ it("reports which input category changed when files mutate during a passing run"
     MUTATE_STEP: "exec",
     MUTATE_FILE: "dist/generated.d.ts",
   });
-  expect(mutated.status, mutated.stdout + mutated.stderr).toBe(0);
-  expect(mutated.stdout).toContain("pass not cached: declarations changed during the run");
+  expect(mutated.status, mutated.stdout + mutated.stderr).toBe(1);
+  expect(mutated.stdout).toContain("declarations (dist/generated.d.ts) changed during the run");
   expect(mutated.stdout).not.toContain("  cache: updated");
   expect(
     NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
