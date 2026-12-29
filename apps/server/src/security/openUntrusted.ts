@@ -10,6 +10,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as References from "effect/References";
 import * as Schedule from "effect/Schedule";
+import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -24,6 +25,7 @@ import * as ExternalLauncher from "../process/externalLauncher.ts";
 import { requireQualifiedArtifact, SecurityCheckError, verifyRunningServer } from "./preflight.ts";
 import {
   awaitServerRuntimeState,
+  hostRuntimeEnvironment,
   makeIsolatedRunDir,
   prepareIsolatedHome,
   readQualificationReceipt,
@@ -32,6 +34,12 @@ import {
   verifyQualificationReceipt,
 } from "./qualify.ts";
 import { auditUntrustedRepo } from "./untrustedGitConfig.ts";
+
+/** What a browser needs to find the user's session and profile. Leaves out what names programs to run. */
+const DESKTOP_ENV_KEYS =
+  "HOME USER LOGNAME LANG TMPDIR USERPROFILE APPDATA LOCALAPPDATA TEMP TMP DISPLAY WAYLAND_DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP XDG_SESSION_TYPE WSL_DISTRO_NAME WSL_INTEROP".split(
+    " ",
+  );
 
 /** Signs in to the server through its own data folder and adds the one repository it accepts. */
 const registerRepository = Effect.fn("openUntrusted.registerRepository")(
@@ -143,13 +151,23 @@ export const openUntrustedRepo = Effect.fn("openUntrusted.open")(function* (inpu
           PATH: audit.path,
           [UNTRUSTED_STDIN_MARKER]: "1",
         },
-        // Never written to. It ends however this process does, which stops the server.
+        // Never written to. Its end stops the server, and comes however this process ends.
         stdin: "pipe",
         // `serve` prints a sign-in link of its own, before the checks below.
         stdout: "ignore",
         stderr: "ignore",
         forceKillAfter: "10 seconds",
       },
+    ),
+  );
+  // Runs before the spawner stops the server by force, which on Windows is all it can do.
+  yield* Effect.addFinalizer(() =>
+    Stream.empty.pipe(
+      Stream.run(server.stdin),
+      Effect.andThen(server.exitCode),
+      Effect.interruptible,
+      Effect.timeout("10 seconds"),
+      Effect.ignore,
     ),
   );
   const runtime = yield* awaitServerRuntimeState(server, paths.serverRuntimeStatePath).pipe(
@@ -206,7 +224,17 @@ export const openUntrustedRepo = Effect.fn("openUntrusted.open")(function* (inpu
     if (input.openBrowser) {
       const launcher = yield* ExternalLauncher.ExternalLauncher;
       // Without the token: other accounts on this computer can read a browser's command line.
-      yield* launcher.launchBrowser(origin).pipe(Effect.ignore);
+      yield* launcher
+        .launchBrowser(origin, {
+          // Not the temporary home, which a browser started there would keep from being removed.
+          cwd: path.parse(runDir).root,
+          env: {
+            ...(yield* hostRuntimeEnvironment),
+            ...Object.fromEntries(DESKTOP_ENV_KEYS.map((key) => [key, hostEnv[key]])),
+            PATH: audit.path,
+          },
+        })
+        .pipe(Effect.ignore);
     }
     // A server that a signal killed has no exit code, and one that was asked to stop exits with 0.
     const exitCode = yield* server.exitCode.pipe(Effect.orElseSucceed(() => "none"));

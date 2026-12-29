@@ -32,7 +32,10 @@ const flag = (name) => process.argv[process.argv.indexOf(name) + 1];
 const stateDir = path.join(flag("--base-dir"), "userdata");
 const port = Number(flag("--port"));
 if (process.env.T3CODE_UNTRUSTED_STOP_ON_STDIN_EOF === "1") {
-  process.stdin.on("end", () => process.exit(0)).resume();
+  process.stdin.on("end", () => {
+    fs.writeFileSync(path.join(__dirname, "stopped"), "");
+    process.exit(0);
+  }).resume();
 }
 if (behavior.exitCode !== undefined) process.exit(behavior.exitCode);
 const ready = () => {
@@ -108,6 +111,7 @@ export const withTailscale =
             const given = said();
             return "runningWithoutCli" in given ? given.runningWithoutCli : ["tailscaled"];
           }),
+          daemonSocketExists: Effect.succeed(false),
         }),
         Effect.provideService(
           ChildProcessSpawner.ChildProcessSpawner,
@@ -143,6 +147,8 @@ export const makeStandInServer = Effect.gen(function* () {
   const registered = path.join(folder, "registered.json");
   return {
     args: (behavior: StandInBehavior) => [script, JSON.stringify(behavior)],
+    /** Whether it was asked to stop and did, instead of being killed. */
+    stoppedCleanly: fs.exists(path.join(folder, "stopped")),
     /** The project it was told to add, or null. */
     registered: fs.exists(registered).pipe(
       Effect.flatMap((exists) => (exists ? fs.readFileString(registered) : Effect.succeed("null"))),

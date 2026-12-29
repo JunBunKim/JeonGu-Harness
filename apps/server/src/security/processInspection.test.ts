@@ -542,6 +542,51 @@ it.effect("names every process, or none when some could be hidden", () =>
   }),
 );
 
+it.effect("starts system programs by full path, with nothing from the caller", () =>
+  Effect.gen(function* () {
+    const reads = Effect.gen(function* () {
+      yield* Effect.ignore(ProcessInspection.queryPidTcpListeners(7));
+      yield* Effect.ignore(ProcessInspection.scanProcessTreeForbiddenEnv({ rootPid: 7 }));
+      yield* Effect.ignore(ProcessInspection.readProcessNames);
+    });
+    const started = Effect.fnUntraced(function* (platform: NodeJS.Platform) {
+      const runs: Array<ProcessRunner.ProcessRunInput> = [];
+      yield* reads.pipe(
+        Effect.provide(
+          host(platform, {
+            run: (input) => {
+              runs.push(input);
+              return "";
+            },
+          }),
+        ),
+        Effect.provideService(WindowsTcpListeners.NativeBinding, null),
+        Effect.provideService(HostProcess.Environment, {
+          SystemRoot: "C:\\Windows",
+          PATH: "/repo/bin",
+          DYLD_INSERT_LIBRARIES: "/repo/evil.dylib",
+        }),
+      );
+      return runs;
+    });
+
+    const mac = yield* started("darwin");
+    expect(mac.map(({ command }) => command)).toEqual(["/usr/sbin/lsof", "/bin/sh", "/bin/ps"]);
+    expect(mac[1]?.args.at(-1)).toContain("exec /bin/ps ");
+    for (const { cwd, env, extendEnv } of mac) {
+      expect([cwd, env?.PATH, extendEnv]).toEqual(["/", "/usr/bin:/bin", false]);
+      expect(env).not.toHaveProperty("DYLD_INSERT_LIBRARIES");
+    }
+    const windows = yield* started("win32");
+    expect(windows).toHaveLength(2);
+    for (const { command, cwd, env, extendEnv } of windows) {
+      expect(command).toBe("C:\\Windows\\System32\\netstat.exe");
+      expect([cwd, env?.PATH]).toEqual(["C:\\Windows\\System32\\", "C:\\Windows\\System32\\"]);
+      expect(extendEnv).toBe(false);
+    }
+  }),
+);
+
 it.live.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
   "inspects real Windows sockets and processes",
   () =>

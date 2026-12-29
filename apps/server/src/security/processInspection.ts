@@ -62,9 +62,28 @@ export interface TcpListener {
   readonly port: number;
 }
 
+/**
+ * Runs the system's own programs. They take nothing from the caller, whose PATH and folder can lead
+ * into an untrusted repository, so each command must be a full path.
+ */
+const systemRunner = Effect.gen(function* () {
+  const { run } = yield* ProcessRunner.ProcessRunner;
+  const hostEnv = yield* HostProcess.Environment;
+  const system32 = windowsSystem32Path(hostEnv, "");
+  const confined = (yield* HostProcess.isWindows)
+    ? { cwd: system32, env: { SystemRoot: hostEnv.SystemRoot, PATH: system32 } }
+    : // One spelling of names and times, whatever the user's language or a clock change.
+      { cwd: "/", env: { PATH: "/usr/bin:/bin", LC_ALL: "C", TZ: "UTC0" } };
+  return ProcessRunner.ProcessRunner.of({
+    run: Effect.fn("processInspection.runSystemProgram")((input) =>
+      run({ timeout: COMMAND_TIMEOUT, ...input, ...confined, extendEnv: false }),
+    ),
+  });
+});
+
 const readWindowsListeners = Effect.fnUntraced(function* (pid: number) {
   const listeners = yield* WindowsTcpListeners.queryAllWindowsTcpListeners(
-    yield* ProcessRunner.ProcessRunner,
+    yield* systemRunner,
     windowsSystem32Path(yield* HostProcess.Environment, "netstat.exe"),
   );
   // A listener without an owner could be this process's.
@@ -144,11 +163,10 @@ const readLinuxListeners = Effect.fnUntraced(function* (pid: number) {
 });
 
 const readMacListeners = Effect.fnUntraced(function* (pid: number) {
-  const processRunner = yield* ProcessRunner.ProcessRunner;
-  const result = yield* processRunner.run({
-    command: "lsof",
+  const { run } = yield* systemRunner;
+  const result = yield* run({
+    command: "/usr/sbin/lsof",
     args: ["-nP", "-iTCP", "-sTCP:LISTEN", "-a", "-p", String(pid), "-F", "pcn"],
-    timeout: COMMAND_TIMEOUT,
   });
   // lsof also exits 1 when the process has no listener, which no caller accepts either.
   if (result.code !== 0) return null;
@@ -341,14 +359,11 @@ const macNames = ({ argumentCount, text }: MacProcessEnvironment.MacProcessArgum
 
 const macTreeReader: ProcessTreeReader = {
   readParents: Effect.gen(function* () {
-    const processRunner = yield* ProcessRunner.ProcessRunner;
-    const result = yield* processRunner.run({
+    const { run } = yield* systemRunner;
+    const result = yield* run({
       command: "/bin/sh",
       // `ps` lists itself, and would look like a new process each time this runs inside the tree.
-      args: ["-c", "echo $$; exec ps -A -o pid=,ppid=,stat=,lstart="],
-      // One spelling of each start time, whatever the user's language or a clock change.
-      env: { LC_ALL: "C", TZ: "UTC0" },
-      timeout: COMMAND_TIMEOUT,
+      args: ["-c", "echo $$; exec /bin/ps -A -o pid=,ppid=,stat=,lstart="],
     });
     const [psPid, ...lines] = result.stdout.trim().split("\n");
     const rows = lines.map((line) => /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S.*\d{4})\s*$/.exec(line));
@@ -382,11 +397,8 @@ export const readProcessNames: HostRead<ReadonlyArray<string> | null> = Effect.g
     return table?.map(({ name }) => name) ?? null;
   }
   if (platform === "darwin") {
-    const result = yield* (yield* ProcessRunner.ProcessRunner).run({
-      command: "/bin/ps",
-      args: ["-A", "-o", "comm="],
-      timeout: COMMAND_TIMEOUT,
-    });
+    const { run } = yield* systemRunner;
+    const result = yield* run({ command: "/bin/ps", args: ["-A", "-o", "comm="] });
     // A path here, which can hold spaces.
     const names = result.stdout.split("\n").flatMap((line) => line.trim().split("/").at(-1) || []);
     return result.code !== 0 || names.length === 0 ? null : names;

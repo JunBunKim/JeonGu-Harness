@@ -67,6 +67,12 @@ interface ProcessLaunch {
   readonly waitForExit?: boolean;
 }
 
+export interface LaunchConfinement {
+  readonly cwd: string;
+  /** Its PATH is also where the commands are looked up. */
+  readonly env: Readonly<Record<string, string | undefined>>;
+}
+
 interface TargetPathAndPosition {
   readonly path: string;
   readonly line: string;
@@ -540,7 +546,11 @@ export class ExternalLauncher extends Context.Service<
     readonly resolveSettledFileManagerRevealKind: () => Effect.Effect<
       FileManagerRevealKind | undefined
     >;
-    readonly launchBrowser: (target: string) => Effect.Effect<void, ExternalLauncherError>;
+    /** `confinement` is all the browser and every helper that opens it get from the caller. */
+    readonly launchBrowser: (
+      target: string,
+      confinement?: LaunchConfinement,
+    ) => Effect.Effect<void, ExternalLauncherError>;
     readonly launchEditor: (input: LaunchEditorInput) => Effect.Effect<void, ExternalLauncherError>;
   }
 >()("t3/process/externalLauncher") {}
@@ -1266,6 +1276,24 @@ const launchProcess = Effect.fn("externalLauncher.launchProcess")(function* (
   );
 });
 
+/** Starts every command where and with what `confinement` says, whatever the command asked for. */
+const confinedSpawner = (
+  spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
+  { cwd, env }: LaunchConfinement,
+) =>
+  ChildProcessSpawner.make((command) =>
+    ChildProcess.isStandardCommand(command)
+      ? spawner.spawn(
+          ChildProcess.make(command.command, command.args, {
+            ...command.options,
+            cwd,
+            env,
+            extendEnv: false,
+          }),
+        )
+      : Effect.die("A browser launch does not use pipelines."),
+  );
+
 const isSpawnNotFound = (error: ExternalLauncherError) =>
   error._tag === "ExternalLauncherBrowserSpawnError" &&
   PlatformError.isPlatformError(error.cause) &&
@@ -1417,12 +1445,14 @@ export const make = Effect.gen(function* () {
     resolveSettledFileManagerRevealKind: Effect.fnUntraced(function* () {
       return yield* cachedFileManagerRevealKind.settled;
     }),
-    launchBrowser: Effect.fnUntraced(
-      function* (target) {
-        return yield* launchBrowser(target);
-      },
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-    ),
+    launchBrowser: Effect.fnUntraced(function* (target, confinement) {
+      return yield* launchBrowser(target).pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          confinement === undefined ? spawner : confinedSpawner(spawner, confinement),
+        ),
+      );
+    }),
     launchEditor: Effect.fnUntraced(
       function* (input) {
         return yield* provideCommandResolutionServices(

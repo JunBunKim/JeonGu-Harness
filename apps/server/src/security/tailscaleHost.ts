@@ -48,23 +48,30 @@ export const TailscaleHost = Context.Reference<{
     scrubbedPath: string,
   ) => Effect.Effect<string | null, never, FileSystem.FileSystem | Path.Path>;
   readonly processNames: HostRead<ReadonlyArray<string> | null>;
+  /** Only asked on Linux. */
+  readonly daemonSocketExists: HostRead<boolean>;
 }>("t3/security/tailscaleHost/TailscaleHost", {
-  defaultValue: () => ({ findCli: findTailscaleCli, processNames: readProcessNames }),
+  defaultValue: () => ({
+    findCli: findTailscaleCli,
+    processNames: readProcessNames,
+    daemonSocketExists: Effect.flatMap(FileSystem.FileSystem, (fs) =>
+      fs.exists("/var/run/tailscale/tailscaled.sock"),
+    ),
+  }),
 });
 
 // The macOS app runs its daemon as an extension. NixOS wraps the program and changes its name.
 const DAEMON_NAME = /tailscaled|^ipnextension$|^io\.tailscale\./i;
-const LINUX_SOCKET = "/var/run/tailscale/tailscaled.sock";
 
 /** Whether Tailscale's daemon runs here; "unknown" when it could be running unseen. */
 export const tailscaleDaemonState = Effect.gen(function* () {
-  const names = yield* (yield* TailscaleHost).processNames;
+  const host = yield* TailscaleHost;
+  const names = yield* host.processNames;
   if (names === null) return "unknown";
   if (names.some((name) => DAEMON_NAME.test(name))) return "running";
   if ((yield* HostProcess.Platform) !== "linux") return "absent";
   // A container can share a daemon's socket without seeing its process.
-  const fs = yield* FileSystem.FileSystem;
-  return (yield* fs.exists(LINUX_SOCKET)) ? "running" : "absent";
+  return (yield* host.daemonSocketExists) ? "running" : "absent";
 }).pipe(
   Effect.orElseSucceed(() => "unknown" as const),
   Effect.withSpan("tailscaleHost.daemonState"),

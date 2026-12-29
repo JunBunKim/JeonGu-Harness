@@ -24,7 +24,6 @@ import { isProcessAlive } from "../serverRuntimeState.ts";
 import {
   makeStandInServer,
   passedReceipt,
-  tailscaleServes,
   withTailscale,
   type StandInBehavior,
   type TailscaleAnswer,
@@ -43,9 +42,12 @@ const layer = Layer.mergeAll(
 const SECRET = "stand-in-secret";
 
 interface OpenOptions {
-  readonly launchBrowser?: (url: string) => Effect.Effect<void>;
+  readonly launchBrowser?: (
+    url: string,
+    confinement?: ExternalLauncher.LaunchConfinement,
+  ) => Effect.Effect<void>;
   readonly standalone?: boolean;
-  readonly tailscale?: (port: number) => TailscaleAnswer;
+  readonly tailscale?: () => TailscaleAnswer;
   /** Runs once the server's process exists. */
   readonly onStart?: (server: ChildProcessSpawner.ChildProcessHandle) => Effect.Effect<void>;
 }
@@ -72,7 +74,6 @@ const makeFixture = Effect.gen(function* () {
   const standIn = yield* makeStandInServer;
   const servers: Array<{
     pid: number;
-    port: number;
     env: Record<string, unknown>;
     home: string;
   }> = [];
@@ -87,17 +88,13 @@ const makeFixture = Effect.gen(function* () {
     }: OpenOptions = {},
   ) =>
     openUntrustedRepo({ rawRepoPath: repo, openBrowser: true }).pipe(
-      withTailscale(
-        () => tailscale(servers.at(-1)?.port ?? 0),
-        (command) => probes.push(command),
-      ),
+      withTailscale(tailscale, (command) => probes.push(command)),
       Effect.provideService(
         ChildProcessSpawner.ChildProcessSpawner,
         ChildProcessSpawner.make((command) => {
           if (command._tag !== "StandardCommand" || !command.args.includes("--untrusted")) {
             return spawner.spawn(command);
           }
-          const port = Number(command.args[command.args.indexOf("--port") + 1]);
           const { env = {}, cwd = "" } = command.options;
           return spawner
             .spawn(
@@ -109,7 +106,7 @@ const makeFixture = Effect.gen(function* () {
             )
             .pipe(
               Effect.tap(({ pid }) =>
-                Effect.sync(() => servers.push({ pid, port, env, home: path.dirname(cwd) })),
+                Effect.sync(() => servers.push({ pid, env, home: path.dirname(cwd) })),
               ),
               Effect.tap(onStart),
             );
@@ -123,6 +120,8 @@ const makeFixture = Effect.gen(function* () {
         GH_TOKEN: SECRET,
         GIT_SSH_COMMAND: SECRET,
         OPENAI_API_KEY: SECRET,
+        // xdg-open runs the program this names.
+        BROWSER: path.join(repo, "nested", "browser"),
         Path: undefined,
         PATH: [path.join(repo, "nested"), hostEnv.PATH].join(windows ? ";" : ":"),
       }),
@@ -156,10 +155,14 @@ it.live("opens one repository in a clean server, then removes it all when stoppe
   Effect.gen(function* () {
     const { fs, path, repo, standIn, servers, probes, open } = yield* makeFixture;
     const opened = yield* Deferred.make<string>();
+    let browser: ExternalLauncher.LaunchConfinement | undefined;
     const running = yield* open(
       {},
       {
-        launchBrowser: (url) => Effect.asVoid(Deferred.succeed(opened, url)),
+        launchBrowser: (url, confinement) => {
+          browser = confinement;
+          return Effect.asVoid(Deferred.succeed(opened, url));
+        },
         tailscale: () => ({ stdout: "null" }),
       },
     ).pipe(Effect.forkScoped);
@@ -179,8 +182,15 @@ it.live("opens one repository in a clean server, then removes it all when stoppe
     assert.isNotTrue(probe?.options.extendEnv);
     assert.notInclude(JSON.stringify(probe?.options.env), SECRET);
     assert.notInclude(probe?.options.env?.PATH, repo);
+    // Not the temporary home: a browser left running there would keep it from being removed.
+    assert.strictEqual(browser?.cwd, path.parse(repo).root);
+    assert.isNotEmpty(browser?.env.PATH);
+    assert.notInclude(JSON.stringify(browser?.env), JSON.stringify(repo).slice(1, -1));
+    assert.notInclude(JSON.stringify(browser?.env), SECRET);
 
+    assert.isFalse(yield* standIn.stoppedCleanly);
     yield* Fiber.interrupt(running);
+    assert.isTrue(yield* standIn.stoppedCleanly);
     assert.isFalse(isProcessAlive(server!.pid));
     assert.isFalse(yield* fs.exists(server!.home));
   }).pipe(Effect.scoped, Effect.provide(layer)),
@@ -235,18 +245,12 @@ it.live("keeps an opened server's unsaved work however the server stops by itsel
 it.live("stops a server that fails its checks before it gets the repository or a link", () =>
   Effect.gen(function* () {
     const { fs, receipt, receiptPath, servers, refusal } = yield* makeFixture;
-    const cases: ReadonlyArray<readonly [StandInBehavior, string | RegExp, OpenOptions?]> = [
+    const cases: ReadonlyArray<readonly [StandInBehavior, string, OpenOptions?]> = [
       [{ exitCode: 78 }, "exit code 78"],
       [{ record: { untrustedMode: false } }, "did not start as the untrusted session"],
       [{ record: { pid: process.pid } }, "did not start as the untrusted session"],
-      [{ record: { boundHost: "0.0.0.0" } }, "it listens on 0.0.0.0"],
-      [{ record: { tailscaleServeEnabled: true } }, "Tailscale Serve is on"],
-      [{ record: { serverVersion: "0.0.1" } }, "server version"],
-      // `lsof` on macOS cannot tell a process without listeners from one it failed to read.
-      [{ listens: false }, /has no TCP listener|has TCP listeners that could not all be read/],
+      // Stands for every check that preflight.test.ts covers.
       [{ leaksCredential: true }, "forbidden environment variable"],
-      [{}, "Tailscale Serve forwards its port 443 here", { tailscale: tailscaleServes }],
-      [{}, "Tailscale did not say", { tailscale: () => ({ exitCode: 1 }) }],
       [
         {},
         "No passed build qualification",
@@ -263,9 +267,7 @@ it.live("stops a server that fails its checks before it gets the repository or a
       ],
     ];
     for (const [behavior, reason, options] of cases) {
-      const message = yield* refusal(behavior, options);
-      if (typeof reason === "string") assert.include(message, reason);
-      else assert.match(message, reason);
+      assert.include(yield* refusal(behavior, options), reason);
     }
     assert.lengthOf(servers, cases.length);
   }).pipe(Effect.scoped, Effect.provide(layer)),

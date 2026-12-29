@@ -182,6 +182,53 @@ it.effect.each([
   }),
 );
 
+it.effect("gives a confined browser launch, helpers included, nothing from the caller", () =>
+  Effect.gen(function* () {
+    const missing = PlatformError.systemError({
+      _tag: "NotFound",
+      module: "ChildProcess",
+      method: "spawn",
+    });
+    const confinement = { cwd: "/", env: { PATH: "/usr/bin", DISPLAY: ":0" } };
+    const launched = Effect.fnUntraced(function* (
+      platform: NodeJS.Platform,
+      env: Record<string, string>,
+    ) {
+      const spawned: ChildProcess.StandardCommand[] = [];
+      yield* ExternalLauncher.ExternalLauncher.use((launcher) =>
+        launcher.launchBrowser("http://127.0.0.1:1", confinement),
+      ).pipe(
+        Effect.provide(
+          layerTest({
+            platform,
+            env,
+            onSpawn: (command) => spawned.push(command),
+            // Takes a WSL launch through every fallback.
+            spawnResult: ({ command }) =>
+              command.startsWith("/mnt/") || command === "wslpath"
+                ? { spawnError: missing }
+                : undefined,
+          }),
+        ),
+        Effect.provideService(HostProcess.Environment, {
+          PATH: "/repo/bin",
+          BROWSER: "/repo/evil",
+        }),
+      );
+      for (const { options } of spawned) {
+        assert.deepEqual(
+          [options.cwd, options.env, options.extendEnv],
+          ["/", confinement.env, false],
+        );
+      }
+      return spawned.map(({ command }) => command);
+    });
+    assert.deepEqual(yield* launched("darwin", {}), ["open"]);
+    assert.deepEqual(yield* launched("linux", { DISPLAY: ":0" }), ["xdg-open"]);
+    assert.include(yield* launched("linux", { WSL_DISTRO_NAME: "Ubuntu" }), "wslpath");
+  }),
+);
+
 // macOS command lookup cannot search a Windows drive-letter PATH.
 it.effect.skipIf(windowsHost)("opens home-relative targets using the server home directory", () =>
   Effect.gen(function* () {
