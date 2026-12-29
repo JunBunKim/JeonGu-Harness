@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 
 interface CachedTestTask {
   command: string;
@@ -20,7 +21,10 @@ interface TaskRunSummary {
   tasks: Array<{
     task_name: string;
     command: string;
-    result: { CacheHit?: { source: string; saved_duration_ms: number } };
+    result: {
+      CacheHit?: { source: string; saved_duration_ms: number };
+      Spawned?: { outcome: { Success?: unknown } };
+    };
   }>;
 }
 
@@ -69,6 +73,54 @@ export function readRunSummary(cacheRoot: string, run: string): TaskRunSummary |
   }
 }
 
+/** The tasks that ran to a result of their own. */
+export function settledTasks(
+  { tasks }: TaskRunSummary,
+  request: ReturnType<typeof readCachedTests>,
+  output: string,
+) {
+  const printed = printedFailures(request, output);
+  const passed = tasks.filter(
+    (task) => task.result.CacheHit ?? task.result.Spawned?.outcome.Success,
+  );
+  // After one task fails, vp starts no other and kills the running ones, which it records as failed
+  // too. It lists tasks as they finish, so the first failure is the task's own. A later one counts
+  // only if Vitest had already printed it.
+  const failed = tasks
+    .filter((task) => !passed.includes(task))
+    .filter((task, index) => index === 0 || printed.has(task.task_name));
+  return { passed, failed };
+}
+
+function printedFailures({ tasks, taskFiles }: ReturnType<typeof readCachedTests>, output: string) {
+  const owners = new Map<string, Array<string>>();
+  for (const [name, files] of taskFiles) {
+    const cwd = tasks[name]!.cwd?.replaceAll("\\", "/") ?? "";
+    for (const file of files) {
+      const path = NodePath.posix.relative(cwd, file);
+      owners.set(path, [...(owners.get(path) ?? []), name]);
+    }
+  }
+  const lines = NodeUtil.stripVTControlCharacters(output).matchAll(
+    /^\s*FAIL\s+(?:\|.*?\|\s+)?(\S.*?\.(?:test|spec|story)\.[cm]?[jt]sx?)(?=\s|$)/gm,
+  );
+  return new Set(
+    [...lines].flatMap(([, path]) => {
+      const names = owners.get(path!) ?? [];
+      // Vitest prints the path inside the package, which two packages can share.
+      return names.length === 1 ? names : [];
+    }),
+  );
+}
+
+export const testReportHeader = "Test files that did not pass:";
+export const testReport = (failed: ReadonlyArray<string>, missing: ReadonlyArray<string>) =>
+  [
+    testReportHeader,
+    ...failed.map((file) => `  failed: ${file}`),
+    ...missing.map((file) => `  no result (never ran, or was stopped): ${file}`),
+  ].join("\n");
+
 export function matchesTestPath(file: string, filters: Array<string>) {
   return (
     filters.length === 0 ||
@@ -100,11 +152,10 @@ const rootConfigTestPackages = new Set([
 
 // The request arrives as a file because Linux caps one environment string at 128 KiB, which the
 // checkout's full test list nearly fills.
-export function cachedTestTasks(
-  requestFile: string | undefined,
+export function readCachedTests(
+  requestFile: string,
   root = NodePath.resolve(import.meta.dirname, "../.."),
-): Record<string, CachedTestTask> {
-  if (!requestFile) return {};
+) {
   const request: unknown = JSON.parse(NodeFS.readFileSync(requestFile, "utf8"));
   if (
     typeof request !== "object" ||
@@ -138,6 +189,7 @@ export function cachedTestTasks(
     files.push(file);
   }
   const tasks: Record<string, CachedTestTask> = {};
+  const taskFiles = new Map<string, Array<string>>();
   const sorted = [...new Set(files)].sort();
   const packages = new Map<string, Array<string>>();
   const owners = new Map<string, string>();
@@ -185,6 +237,7 @@ export function cachedTestTasks(
     for (const group of groups) {
       const key = NodeCrypto.createHash("sha256").update(group.join("\0")).digest("hex");
       const cached = !uncached.includes(group[0]!);
+      taskFiles.set(`test-cache:${key}`, group);
       tasks[`test-cache:${key}`] = {
         dependsOn: [runTask],
         command: `${cached ? `${includeMarker}=1 ` : ""}${command} ${group.map((file) => `'${NodePath.relative(directory, NodePath.join(root, file)).replaceAll("'", "'\"'\"'")}'`).join(" ")}`,
@@ -206,9 +259,18 @@ export function cachedTestTasks(
       };
     }
   }
+  return { run: request.run, tasks, taskFiles };
+}
+
+export function cachedTestTasks(
+  requestFile: string | undefined,
+  root?: string,
+): Record<string, CachedTestTask> {
+  if (!requestFile) return {};
+  const { run, tasks } = readCachedTests(requestFile, root);
   return {
     ...tasks,
-    [runTask]: { command: runCommand(request.run), cache: false },
+    [runTask]: { command: runCommand(run), cache: false },
     "test-cache": { command: 'node -e ""', dependsOn: Object.keys(tasks), cache: false },
   };
 }

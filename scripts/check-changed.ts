@@ -57,6 +57,7 @@ import {
   LEGACY_WEB_TIMER_ALLOWLIST_CEILING,
 } from "../oxlint-plugin-t3code/allowlistMonotonic.ts";
 import { vitePlusCommand } from "./check-changed-command.ts";
+import { testReport, testReportHeader } from "./lib/cached-tests.ts";
 import { enterWorkload } from "./lib/windows-workload.ts";
 
 const ALLOWLIST_PATH = "oxlint-plugin-t3code/legacy-mock-soup-allowlist.json";
@@ -91,6 +92,11 @@ export const compactStepOutput = (output: string, maxLines = 40): string => {
   let first = 0;
   while (first < raw.length && raw[first]!.trim() === "") first += 1;
   const lines = raw.slice(first);
+  const report = lines.lastIndexOf(testReportHeader);
+  if (report >= 0) {
+    const before = compactStepOutput(lines.slice(0, report).join("\n"), maxLines);
+    return [...(before ? [before] : []), ...lines.slice(report)].join("\n");
+  }
   if (lines.length <= maxLines) return lines.join("\n");
   let firstDiag = -1;
   for (let index = 0; index < lines.length; index++) {
@@ -137,6 +143,8 @@ export interface Step<R> {
   readonly weight?: number;
   // Vitest runs started together race to rebuild node_modules/.vitest-cache (ENOTEMPTY).
   readonly serial?: boolean;
+  // Printed when the step is killed, since its own output is lost.
+  readonly timeoutOutput?: string;
 }
 
 // Interrupting a step at its timeout closes the scopes of the processes it
@@ -171,7 +179,7 @@ export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
             : `${seconds.toFixed(1)}s`;
         if (!options.compact || outcome !== "pass") {
           yield* Console.log(`\n> vp ${step.name}  ${outcome}  ${time}`);
-          const output = Option.getOrUndefined(result)?.output.trimEnd();
+          const output = (Option.getOrUndefined(result)?.output ?? step.timeoutOutput)?.trimEnd();
           if (output) {
             yield* Console.log(options.compact ? compactStepOutput(output) : output);
           }
@@ -897,6 +905,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
               ...serverTests,
             ]),
             serial: true,
+            timeoutOutput: testReport([], serverTests),
           },
         ]
       : []),
