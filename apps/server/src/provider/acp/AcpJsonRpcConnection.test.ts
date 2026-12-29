@@ -10,6 +10,8 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -191,6 +193,256 @@ describe("AcpSessionRuntime", () => {
       expect(yield* Fiber.join(replacement)).toMatchObject({ stopReason: "end_turn" });
       expect(promptRequests).toBe(2);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "enforces beforeDispatch at outgoing wire admission and binds dispatched to queueing",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-acp-before-dispatch-" });
+        const requestLog = path.join(tmp, "requests.jsonl");
+        const receivedMethods = Effect.gen(function* () {
+          if (!(yield* fs.exists(requestLog))) return [] as ReadonlyArray<string>;
+          const text = yield* fs.readFileString(requestLog);
+          return text
+            .split(/\r?\n/u)
+            .filter(Boolean)
+            .map((line) => (JSON.parse(line) as { readonly method: string }).method);
+        });
+        const blocked = new EffectAcpErrors.AcpTransportError({
+          detail: "Blocked before dispatch.",
+          cause: undefined,
+        });
+
+        // 1. Confirmation lost while requestLogger is suspended blocks initialize/session/new on the wire.
+        let activationAllowed = true;
+        let holdMethod: string | undefined = "initialize";
+        let holdEntered = yield* Deferred.make<void>();
+        let holdRelease = yield* Deferred.make<void>();
+        const activationRuntime = yield* AcpSessionRuntime.make({
+          ...mockRuntimeOptions,
+          spawn: {
+            ...mockRuntimeOptions.spawn,
+            env: { T3_ACP_REQUEST_LOG_PATH: requestLog },
+          },
+          beforeDispatch: () => (activationAllowed ? undefined : blocked),
+          requestLogger: (event) =>
+            event.status === "started" && event.method === holdMethod
+              ? Deferred.succeed(holdEntered, undefined).pipe(
+                  Effect.andThen(Deferred.await(holdRelease)),
+                )
+              : Effect.void,
+        });
+        const initFiber = yield* activationRuntime.initialize().pipe(Effect.flip, Effect.forkChild);
+        yield* Deferred.await(holdEntered);
+        activationAllowed = false;
+        yield* Deferred.succeed(holdRelease, undefined);
+        expect(yield* Fiber.join(initFiber)).toBe(blocked);
+        expect(yield* receivedMethods).toEqual([]);
+
+        activationAllowed = true;
+        holdMethod = "session/new";
+        holdEntered = yield* Deferred.make<void>();
+        holdRelease = yield* Deferred.make<void>();
+        const startFiber = yield* activationRuntime.start().pipe(Effect.flip, Effect.forkChild);
+        yield* Deferred.await(holdEntered);
+        activationAllowed = false;
+        yield* Deferred.succeed(holdRelease, undefined);
+        expect(yield* Fiber.join(startFiber)).toBe(blocked);
+        expect(yield* receivedMethods).toEqual(["initialize"]);
+
+        // 2. Queued prompt, held-prompt steer refusal (must retire, not orphan), and post-fork refusal.
+        const countPrompts = (logPath: string) =>
+          Effect.gen(function* () {
+            if (!(yield* fs.exists(logPath))) return 0;
+            const text = yield* fs.readFileString(logPath);
+            return text
+              .split(/\r?\n/u)
+              .filter(Boolean)
+              .filter(
+                (line) =>
+                  (JSON.parse(line) as { readonly method: string }).method === "session/prompt",
+              ).length;
+          });
+
+        // 2a. Queued prompt invalidated while first prompt cancels never transmits or acks.
+        {
+          const promptLog = path.join(tmp, "queued.jsonl");
+          const toolStarted = yield* Deferred.make<void>();
+          const cancelReceived = yield* Deferred.make<void>();
+          let allowed = true;
+          const runtime = yield* AcpSessionRuntime.make({
+            ...mockRuntimeOptions,
+            spawn: {
+              ...mockRuntimeOptions.spawn,
+              env: {
+                T3_ACP_COMPLETE_FIRST_PROMPT_ON_CANCEL: "1",
+                T3_ACP_REQUEST_LOG_PATH: promptLog,
+              },
+            },
+            cancelBehavior: "wait-for-prompt",
+            beforeDispatch: () => (allowed ? undefined : blocked),
+          });
+          yield* runtime.getEvents().pipe(
+            Stream.runForEach((event) =>
+              event._tag === "EventStreamBarrier"
+                ? Deferred.succeed(event.acknowledge, undefined)
+                : Effect.void,
+            ),
+            Effect.forkChild,
+          );
+          yield* runtime.handleSessionUpdate(({ update }) => {
+            if (update.sessionUpdate === "tool_call_update" && update.status === "in_progress") {
+              return Deferred.succeed(toolStarted, undefined).pipe(Effect.asVoid);
+            }
+            if (update.sessionUpdate === "agent_thought_chunk") {
+              return Deferred.succeed(cancelReceived, undefined).pipe(Effect.asVoid);
+            }
+            return Effect.void;
+          });
+          yield* runtime.start();
+          const firstDispatched = yield* Deferred.make<void>();
+          const first = yield* runtime
+            .prompt({ prompt: [{ type: "text", text: "first" }] }, { dispatched: firstDispatched })
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(toolStarted);
+          expect(yield* Deferred.isDone(firstDispatched)).toBe(true);
+          const cancellation = yield* runtime.cancel.pipe(Effect.forkChild);
+          yield* Deferred.await(cancelReceived);
+          const queuedDispatched = yield* Deferred.make<void>();
+          const queued = yield* runtime
+            .prompt(
+              { prompt: [{ type: "text", text: "second" }] },
+              { dispatched: queuedDispatched },
+            )
+            .pipe(Effect.forkChild({ startImmediately: true }));
+
+          expect(yield* Deferred.isDone(queuedDispatched)).toBe(false);
+          expect(yield* countPrompts(promptLog)).toBe(1);
+          allowed = false;
+          yield* runtime.request("_test/finish-cancel", {});
+          yield* Fiber.join(cancellation);
+          yield* Fiber.join(first);
+
+          expect(yield* Fiber.join(queued).pipe(Effect.flip)).toBe(blocked);
+          expect(yield* Deferred.isDone(queuedDispatched)).toBe(false);
+          expect(yield* countPrompts(promptLog)).toBe(1);
+        }
+
+        // 2b. Refusing a steer while original prompt A is still held retires the runtime so A is not orphaned.
+        {
+          const steerLog = path.join(tmp, "steer.jsonl");
+          const toolStarted = yield* Deferred.make<void>();
+          let allowed = true;
+          const runtime = yield* AcpSessionRuntime.make({
+            ...mockRuntimeOptions,
+            spawn: {
+              ...mockRuntimeOptions.spawn,
+              env: {
+                T3_ACP_COMPLETE_FIRST_PROMPT_ON_CANCEL: "1",
+                T3_ACP_REQUEST_LOG_PATH: steerLog,
+              },
+            },
+            cancelBehavior: "wait-for-prompt",
+            beforeDispatch: () => (allowed ? undefined : blocked),
+          });
+          yield* runtime.handleSessionUpdate(({ update }) =>
+            update.sessionUpdate === "tool_call_update" && update.status === "in_progress"
+              ? Deferred.succeed(toolStarted, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+          );
+          yield* runtime.start();
+          const firstDispatched = yield* Deferred.make<void>();
+          const releaseFirst = yield* Deferred.make<void>();
+          const first = yield* runtime
+            .prompt(
+              { prompt: [{ type: "text", text: "held-original" }] },
+              { dispatched: firstDispatched, released: releaseFirst },
+            )
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(toolStarted);
+          expect(yield* Deferred.isDone(firstDispatched)).toBe(true);
+
+          allowed = false;
+          yield* Deferred.succeed(releaseFirst, undefined);
+          const steerDispatched = yield* Deferred.make<void>();
+          expect(
+            yield* runtime
+              .prompt(
+                { prompt: [{ type: "text", text: "refused-steer" }] },
+                { dispatched: steerDispatched },
+              )
+              .pipe(Effect.flip),
+          ).toBe(blocked);
+          expect(yield* Deferred.isDone(steerDispatched)).toBe(false);
+          const firstError = yield* Fiber.join(first).pipe(Effect.flip);
+          expect(firstError === blocked || firstError._tag === "AcpProcessExitedError").toBe(true);
+          const terminated = yield* runtime.getEvents().pipe(
+            Stream.filter((event) => event._tag === "ConnectionTerminated"),
+            Stream.take(1),
+            Stream.runCollect,
+          );
+          expect(terminated[0]).toMatchObject({ error: blocked });
+          expect(yield* countPrompts(steerLog)).toBe(1);
+        }
+
+        // 2c. Post-fork rejection during requestLogger never settles dispatched; confirmed runtime succeeds.
+        {
+          const postForkLog = path.join(tmp, "post-fork.jsonl");
+          let allowed = true;
+          const promptLogEntered = yield* Deferred.make<void>();
+          const promptLogRelease = yield* Deferred.make<void>();
+          const runtime = yield* AcpSessionRuntime.make({
+            ...mockRuntimeOptions,
+            spawn: {
+              ...mockRuntimeOptions.spawn,
+              env: { T3_ACP_REQUEST_LOG_PATH: postForkLog },
+            },
+            beforeDispatch: () => (allowed ? undefined : blocked),
+            requestLogger: (event) =>
+              event.status === "started" && event.method === "session/prompt"
+                ? Deferred.succeed(promptLogEntered, undefined).pipe(
+                    Effect.andThen(Deferred.await(promptLogRelease)),
+                  )
+                : Effect.void,
+          });
+          yield* runtime.start();
+          const postForkDispatched = yield* Deferred.make<void>();
+          const postFork = yield* runtime
+            .prompt(
+              { prompt: [{ type: "text", text: "third" }] },
+              { dispatched: postForkDispatched },
+            )
+            .pipe(Effect.flip, Effect.forkChild);
+          yield* Deferred.await(promptLogEntered);
+          allowed = false;
+          yield* Deferred.succeed(promptLogRelease, undefined);
+          expect(yield* Fiber.join(postFork)).toBe(blocked);
+          expect(yield* Deferred.isDone(postForkDispatched)).toBe(false);
+          expect(yield* countPrompts(postForkLog)).toBe(0);
+        }
+
+        {
+          const okLog = path.join(tmp, "ok.jsonl");
+          const runtime = yield* AcpSessionRuntime.make({
+            ...mockRuntimeOptions,
+            spawn: { ...mockRuntimeOptions.spawn, env: { T3_ACP_REQUEST_LOG_PATH: okLog } },
+            beforeDispatch: () => undefined,
+          });
+          yield* runtime.start();
+          const okDispatched = yield* Deferred.make<void>();
+          expect(
+            yield* runtime.prompt(
+              { prompt: [{ type: "text", text: "fourth" }] },
+              { dispatched: okDispatched },
+            ),
+          ).toMatchObject({ stopReason: "end_turn" });
+          expect(yield* Deferred.isDone(okDispatched)).toBe(true);
+          expect(yield* countPrompts(okLog)).toBe(1);
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("reports an idle child exit and rejects later prompts", () =>

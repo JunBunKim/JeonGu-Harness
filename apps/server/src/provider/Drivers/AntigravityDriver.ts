@@ -35,6 +35,7 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -86,6 +87,8 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import type { AntigravityAdapterRuntimeInput } from "../../orchestration-v2/Adapters/AntigravityAdapter.ts";
 import * as AntigravityInterrogateHook from "../../jeongu/antigravityInterrogateHook.ts";
+import { makeDocumentsWorkFolderReader } from "../../jeongu/documentsWorkFolder.ts";
+import type { SafetyFloorSettingsService } from "../../jeongu/SafetyFloorSettingsService.ts";
 import { ProviderDriverError } from "../Errors.ts";
 import {
   AntigravityProbeIncompatibility,
@@ -384,7 +387,8 @@ export type AntigravityDriverEnv =
   | McpProviderSessions.McpProviderSessions
   | ModelCatalog.ModelCatalog
   | Path.Path
-  | ProviderEventLoggers.ProviderEventLoggers;
+  | ProviderEventLoggers.ProviderEventLoggers
+  | SafetyFloorSettingsService;
 
 export const AntigravityDriver: ProviderDriver<
   AntigravitySettings,
@@ -623,6 +627,19 @@ export const AntigravityDriver: ProviderDriver<
         }),
     });
 
+    const documentsWorkFolder = yield* makeDocumentsWorkFolderReader(host.paths.stateDir);
+    // The guard script reads the saved folder on its own, so agy may only run while that is right.
+    const requireDocumentsWorkFolder = Effect.suspend(() =>
+      documentsWorkFolder() === null
+        ? new ProviderSetupError({
+            instanceId,
+            operation: "start",
+            detail:
+              "JeonGu could not confirm the Documents work folder setting, so it did not run Antigravity. Restart JeonGu, then retry.",
+          })
+        : Effect.void,
+    );
+
     const prepareSpawn = Effect.fn("AntigravityDriver.prepareSpawn")(function* (
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
@@ -644,6 +661,8 @@ export const AntigravityDriver: ProviderDriver<
           detail: authConfigIssue,
         });
       }
+      // Without the hook only sign-in runs, which uses no tools.
+      if (installInterrogateHook) yield* requireDocumentsWorkFolder;
       // Thread variables affect the child environment, while health and startup select the same provider executable.
       const executable = yield* installation.acquire(settings.binaryPath, processEnvironment).pipe(
         Effect.mapError(
@@ -798,15 +817,59 @@ export const AntigravityDriver: ProviderDriver<
             host.paths.stateDir,
             AntigravityInterrogateHook.JEONGU_INTERROGATE_STATE_FILENAME,
           ),
+          [AntigravityInterrogateHook.JEONGU_SAFETY_FLOOR_STATE_ENV]: path.join(
+            host.paths.stateDir,
+            AntigravityInterrogateHook.JEONGU_SAFETY_FLOOR_STATE_FILENAME,
+          ),
         },
         profileMcpLogFile,
         true,
       );
       const { makeAntigravityAcpRuntime } = yield* loadAcpSupport;
+      const checkDocumentsWorkFolderAcp = () =>
+        documentsWorkFolder() === null
+          ? new AcpErrors.AcpTransportError({
+              detail:
+                "JeonGu could not confirm the Documents work folder setting, so it did not run Antigravity. Restart JeonGu, then retry.",
+              cause: new ProviderSetupError({
+                instanceId,
+                operation: "start",
+                detail:
+                  "JeonGu could not confirm the Documents work folder setting, so it did not run Antigravity. Restart JeonGu, then retry.",
+              }),
+            })
+          : undefined;
+      const requireDocumentsWorkFolderAcp = Effect.suspend(() => {
+        const refused = checkDocumentsWorkFolderAcp();
+        return refused === undefined ? Effect.void : Effect.fail(refused);
+      });
+      // Guard before and immediately after spawner.spawn: ChildProcessSpawner performs async
+      // cwd/worker/proxy work before OS spawn, so any transition during spawn kills the idle
+      // child before AcpSessionRuntime attaches or sends any ACP request.
+      const toSpawnDenied = (cause: ProviderSetupError) =>
+        PlatformError.systemError({
+          _tag: "PermissionDenied",
+          module: "ChildProcess",
+          method: "spawn",
+          description: cause.detail,
+          cause,
+        });
+      const guardedSpawner = ChildProcessSpawner.make((command) =>
+        Effect.gen(function* () {
+          yield* requireDocumentsWorkFolder.pipe(Effect.mapError(toSpawnDenied));
+          const handle = yield* spawner.spawn(command);
+          yield* requireDocumentsWorkFolder.pipe(
+            Effect.mapError(toSpawnDenied),
+            Effect.tapError(() => handle.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore)),
+          );
+          return handle;
+        }),
+      );
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,
         authMethod: auth.authMethod,
-        childProcessSpawner: spawner,
+        beforeDispatch: checkDocumentsWorkFolderAcp,
+        childProcessSpawner: guardedSpawner,
         spawn,
         profileMcpNames,
       });
@@ -817,6 +880,7 @@ export const AntigravityDriver: ProviderDriver<
         const identity = observeVersion
           ? yield* externalExecutableIdentity(executable.executablePath)
           : undefined;
+        yield* requireDocumentsWorkFolderAcp;
         const version = (yield* runtime.initialize()).agentInfo?.version;
         const refused = yield* runtimeIncompatibility(executable, version);
         // An unversioned or late handshake cannot supersede a known version.
@@ -831,6 +895,8 @@ export const AntigravityDriver: ProviderDriver<
       });
       return {
         ...runtime,
+        initialize: () =>
+          requireDocumentsWorkFolderAcp.pipe(Effect.andThen(() => runtime.initialize())),
         setMode: (modeId: string) =>
           runtime.getModeState.pipe(
             Effect.flatMap((modeState) =>

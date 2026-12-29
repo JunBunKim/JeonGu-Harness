@@ -1,8 +1,10 @@
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 import { mSource, type Msg } from "gt-react";
 
 import {
   filterAvailableSettingsSearchItems,
+  getDocumentsWorkFolderSearchAvailability,
   getSettingsSearchTargetScope,
   isSettingsSearchScopeAvailable,
   searchSettings,
@@ -136,8 +138,70 @@ describe("searchSettings", () => {
       "days-before-auto-settle",
       "linked-environments",
       "agent-feedback",
+      "documents-work-folder",
     ]);
     expect(available.map((item) => item.id).filter((id) => gatedIds.has(id))).toEqual([]);
+  });
+
+  it("gates documents-work-folder search on connected capable environments and selected scope", () => {
+    const baseAvailability = {
+      hasCloudPublicConfig: false,
+      hasEnvironment: true,
+      hasProviderSettingsEnvironment: false,
+      canManageLocalBackend: false,
+      isWslSettingsRowVisible: false,
+      hasThreadAutoSettlement: false,
+    };
+    expect(
+      filterAvailableSettingsSearchItems(baseAvailability).some(
+        (item) => item.id === "documents-work-folder",
+      ),
+    ).toBe(false);
+    expect(
+      filterAvailableSettingsSearchItems({
+        ...baseAvailability,
+        hasDocumentsWorkFolderEnvironment: true,
+      }).some((item) => item.id === "documents-work-folder"),
+    ).toBe(true);
+    expect(getSettingsSearchTargetScope("documents-work-folder")).toMatchObject({
+      scope: "environment-defaults",
+      documentsWorkFolderOnly: true,
+    });
+
+    const capableId = EnvironmentId.make("capable");
+    const oldId = EnvironmentId.make("old");
+    const capable = {
+      environmentId: capableId,
+      connection: { phase: "connected" as const },
+      serverConfig: { documentsWorkFolder: { documentsWorkFolder: "", status: "ok" as const } },
+    };
+    const old = {
+      environmentId: oldId,
+      connection: { phase: "connected" as const },
+      serverConfig: {},
+    };
+
+    expect(
+      getDocumentsWorkFolderSearchAvailability([old], { kind: "all", environmentIds: [oldId] }),
+    ).toEqual({ eligibleEnvironmentIds: [], isTargetAvailable: false });
+    expect(
+      getDocumentsWorkFolderSearchAvailability([capable, old], {
+        kind: "all",
+        environmentIds: [capableId, oldId],
+      }),
+    ).toEqual({ eligibleEnvironmentIds: [capableId], isTargetAvailable: true });
+    expect(
+      getDocumentsWorkFolderSearchAvailability([capable, old], {
+        kind: "environment",
+        environmentIds: [oldId],
+      }),
+    ).toEqual({ eligibleEnvironmentIds: [capableId], isTargetAvailable: false });
+    expect(
+      getDocumentsWorkFolderSearchAvailability(
+        [{ ...capable, connection: { phase: "offline" as const } }],
+        { kind: "environment", environmentIds: [capableId] },
+      ),
+    ).toEqual({ eligibleEnvironmentIds: [], isTargetAvailable: false });
   });
 
   it("finds keybinding commands by label, command id, and default key", () => {

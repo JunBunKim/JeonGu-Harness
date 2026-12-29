@@ -28,6 +28,7 @@ import {
   validateSettingsRouteSearch,
 } from "../components/settings/settingsScopeNavigation";
 import {
+  getDocumentsWorkFolderSearchAvailability,
   getSettingsSearchTargetScope,
   getThreadAutoSettlementSearchAvailability,
   isSettingsSearchScopeAvailable,
@@ -79,6 +80,9 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
     : null;
   const targetAvailability =
     agentFeedbackAvailability ??
+    (searchTarget?.documentsWorkFolderOnly
+      ? getDocumentsWorkFolderSearchAvailability(environments, scope)
+      : null) ??
     (searchTarget?.requiresThreadAutoSettlement
       ? getThreadAutoSettlementSearchAvailability(environments, scope)
       : null);

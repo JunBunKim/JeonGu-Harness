@@ -265,6 +265,19 @@ export const JEONGU_MIGRATIONS: ReadonlyArray<JeonGuMigration> = [
       `;
     }),
   },
+  {
+    id: 12,
+    name: "SafetyFloorPolicy",
+    apply: Effect.fnUntraced(function* (sql: SqlClient.SqlClient) {
+      yield* sql`
+        CREATE TABLE jeongu_safety_floor_policy (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          documents_work_folder TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+      `;
+    }),
+  },
 ];
 
 const JEONGU_MIGRATION_HEAD = Math.max(...JEONGU_MIGRATIONS.map((migration) => migration.id));

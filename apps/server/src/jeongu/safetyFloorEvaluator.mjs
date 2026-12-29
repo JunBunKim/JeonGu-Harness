@@ -5,13 +5,13 @@ import {
   NONE,
   SECRET_STORE_RE,
   URL_RE,
-  WORK_FOLDER,
   base,
   expandBraces,
   isDocumentsPlacementViolation,
   isExistingDirectory,
   isSecretGlob,
   isSecretPath,
+  isWorkFolder,
   parentDir,
   pathExists,
   resolvePath,
@@ -26,8 +26,12 @@ import { PARSERS } from "./safetyFloorSyntax.mjs";
 // uses, and every reading has to be acceptable.
 
 export const SECRET_REASON = "Safety floor blocked secret or credential access.";
-export const DOCS_REASON =
-  "Safety floor blocked creating a new entry directly in Documents root; place new folders under Documents/UNIFIED AI DOCUMENTS.";
+export const docsReason = (documentsWorkFolder) =>
+  `Safety floor blocked creating a new entry directly in Documents root; ${
+    documentsWorkFolder === null
+      ? "the Documents work folder setting could not be confirmed."
+      : `place new folders under Documents/${documentsWorkFolder}.`
+  }`;
 export const DELETE_REASON =
   "Safety floor blocked destructive deletion; archive files or target only a temp folder.";
 export const REMOTE_EXEC_REASON =
@@ -373,20 +377,26 @@ export function requireRemovable(values, st) {
 // `into` means the command fills the folder it names. `mention` means an unrecognized program was
 // given the path, which matters only when it is absolute and does not exist yet.
 export function checkPlacement(values, st, mode = "entry") {
-  if (!st.home) return;
+  const { documentsWorkFolder } = st;
+  if (!st.home || documentsWorkFolder === "") return;
   const docs = `${st.home}/Documents`;
+  const reason = docsReason(documentsWorkFolder);
   for (const value of values) {
     if (!value || /^[$-]/.test(value) || URL_RE.test(value)) continue;
     if (!ABSOLUTE_RE.test(value) && (mode === "mention" || !st.cwd)) continue;
     const path = resolvePath(value, st.home, st.cwd);
-    if (samePath(path, `${docs}/${WORK_FOLDER}`, st.ci)) continue;
     if (samePath(path, docs, st.ci)) {
-      if (mode === "into") refuse(DOCS_REASON);
+      if (mode === "into") refuse(reason);
     } else if (samePath(parentDir(path), docs, st.ci)) {
+      if (isWorkFolder(base(path), documentsWorkFolder, st.ci)) continue;
       const isKept =
         mode === "mention" ? GLOB_RE.test(path) || pathExists(path) : isExistingDirectory(path);
-      if (!isKept) refuse(DOCS_REASON);
-    } else if (isDocumentsPlacementViolation(path, st.home, undefined, st.ci)) refuse(DOCS_REASON);
+      if (!isKept) refuse(reason);
+    } else if (
+      isDocumentsPlacementViolation(path, st.home, undefined, st.ci, documentsWorkFolder)
+    ) {
+      refuse(reason);
+    }
   }
 }
 

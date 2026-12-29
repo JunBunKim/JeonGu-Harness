@@ -47,6 +47,7 @@ import { useTheme } from "../../ui/theme.ts";
 import { prompt } from "../../ui/uikit.ts";
 import { ChoiceRow, Note, SETTINGS_SECTION_GAP, SettingsPage, ToggleRow } from "./controls.tsx";
 import {
+  type SettingsScopeEnvironment,
   type SettingsTarget,
   SettingsFilterBar,
   useSettingsScopeFilter,
@@ -62,6 +63,7 @@ import {
   uniformMobileSetting,
 } from "./scopedServerSettings.ts";
 import { DatabaseStorageNotice } from "./DatabaseStorageNotice.tsx";
+import { DocumentsWorkFolderSection } from "./DocumentsWorkFolderSection.tsx";
 import { StaleProposalCardsSection } from "./StaleProposalCardsSection.tsx";
 import { SourceControlSections } from "./SourceControlScreens.tsx";
 
@@ -453,8 +455,14 @@ export function ServerSettingsScreen() {
   const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
   const theme = useTheme();
   const m = useMessages();
-  const { selectedTargets, scopeConfigPending, projectGroups, selectedProjectKey } =
-    useSettingsScopeFilter();
+  const {
+    allEnvironments,
+    selectedEnvironments,
+    selectedTargets,
+    scopeConfigPending,
+    projectGroups,
+    selectedProjectKey,
+  } = useSettingsScopeFilter();
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
   const projectSelected = selectedProjectKey !== null;
   const projectMembers = projectSelected
@@ -960,6 +968,8 @@ export function ServerSettingsScreen() {
             projectSelected={projectSelected}
             toggle={toggle}
             onOpenEnvironment={(environmentId) => navigation.push("Environment", { environmentId })}
+            environments={selectedEnvironments}
+            knownEnvironments={allEnvironments}
             targets={selectedTargets}
           />
         ) : null}
@@ -974,6 +984,8 @@ const footerOf = (footer: string | undefined) => (footer === undefined ? {} : { 
 
 function MaintenanceSections(props: {
   readonly projectSelected: boolean;
+  readonly environments: ReadonlyArray<SettingsScopeEnvironment>;
+  readonly knownEnvironments: ReadonlyArray<SettingsScopeEnvironment>;
   readonly targets: ReadonlyArray<SettingsTarget>;
   readonly toggle: (
     key:
@@ -1040,6 +1052,12 @@ function MaintenanceSections(props: {
           ),
         )}
       </GroupedSection>
+      {props.projectSelected ? null : (
+        <DocumentsWorkFolderSection
+          environments={props.environments}
+          knownEnvironments={props.knownEnvironments}
+        />
+      )}
       {props.projectSelected ? null : <StaleProposalCardsSection targets={props.targets} />}
       {feedback.map((entry) => (
         <AgentFeedbackSection

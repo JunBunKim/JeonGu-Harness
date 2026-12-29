@@ -2,10 +2,12 @@ import * as PlatformError from "effect/PlatformError";
 import * as AcpError from "./errors.ts";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
 import * as References from "effect/References";
+import * as Scheduler from "effect/Scheduler";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stdio from "effect/Stdio";
@@ -805,6 +807,143 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
 
       yield* transport.notify("x/initialize", {}).pipe(Effect.exit);
       assert.equal((yield* Deferred.await(termination))._tag, testCase.expected);
+    }),
+  );
+
+  it.effect("checks confirmation, queues the frame, and settles AcpOutgoingQueued atomically", () =>
+    Effect.gen(function* () {
+      const blocked = new AcpError.AcpTransportError({
+        detail: "Blocked before dispatch.",
+        cause: undefined,
+      });
+      const drainUntilFence = (
+        transport: AcpProtocol.AcpPatchedProtocol,
+        output: Queue.Dequeue<string>,
+      ) =>
+        Effect.gen(function* () {
+          yield* transport.notify("_test/fence", {});
+          const methods: Array<string> = [];
+          while (true) {
+            const raw = yield* Queue.take(output);
+            const method = (JSON.parse(raw) as { method: string }).method;
+            if (method === "_test/fence") return methods;
+            methods.push(method);
+          }
+        });
+
+      // 1. Revocation at admission boundary blocks the frame and leaves AcpOutgoingQueued unset.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { stdio, output } = yield* makeInMemoryStdio();
+          const atAdmission = yield* Deferred.make<void>();
+          const releaseAdmission = yield* Deferred.make<void>();
+          let allowed = true;
+          const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+            stdio,
+            terminationError: Effect.never,
+            serverRequestMethods: new Set(),
+            beforeOutgoingRequest: (method) =>
+              method === "session/prompt" && !allowed ? blocked : undefined,
+            testHooks: {
+              onOutgoingWriteAdmitted: () =>
+                Deferred.succeed(atAdmission, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseAdmission)),
+                ),
+            },
+          });
+          const dispatched = yield* Deferred.make<void>();
+          const prompt = yield* transport
+            .request("session/prompt", { sessionId: "s1", prompt: [] })
+            .pipe(
+              Effect.provideService(AcpProtocol.AcpOutgoingQueued, dispatched),
+              Effect.flip,
+              Effect.orDie,
+              Effect.forkChild,
+            );
+          yield* Deferred.await(atAdmission);
+          allowed = false;
+          yield* transport.notify("session/cancel", { sessionId: "s1" });
+          yield* Deferred.succeed(releaseAdmission, undefined);
+
+          assert.strictEqual(yield* Fiber.join(prompt), blocked);
+          assert.isFalse(yield* Deferred.isDone(dispatched));
+          assert.deepEqual(yield* drainUntilFence(transport, output), ["session/cancel"]);
+        }),
+      );
+
+      // 2. Once confirmation passes under 1-op scheduling, no scheduler yield can interleave
+      // between confirmation, FIFO admission ahead of cancel, and settling AcpOutgoingQueued.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { stdio, output } = yield* makeInMemoryStdio();
+          const dispatched = yield* Deferred.make<void>();
+          const yieldedAfterConfirm = yield* Deferred.make<void>();
+          let confirmed = false;
+          let yieldedBeforeAck = false;
+          const baseScheduler = yield* Scheduler.Scheduler;
+          const controlledScheduler: Scheduler.Scheduler = {
+            executionMode: baseScheduler.executionMode,
+            shouldYield: (fiber) => baseScheduler.shouldYield(fiber),
+            makeDispatcher: () => {
+              const dispatcher = baseScheduler.makeDispatcher();
+              return {
+                flush: () => dispatcher.flush(),
+                scheduleTask: (task, priority) =>
+                  dispatcher.scheduleTask(() => {
+                    if (confirmed && !Deferred.isDoneUnsafe(dispatched)) {
+                      yieldedBeforeAck = true;
+                      Deferred.doneUnsafe(yieldedAfterConfirm, Exit.void);
+                    }
+                    task();
+                  }, priority),
+              };
+            },
+          };
+          let allowed = true;
+          const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+            stdio,
+            terminationError: Effect.never,
+            serverRequestMethods: new Set(),
+            beforeOutgoingRequest: (method) => {
+              if (method !== "session/prompt") return undefined;
+              if (!allowed) return blocked;
+              confirmed = true;
+              return undefined;
+            },
+          });
+          const prompt = yield* transport
+            .request("session/prompt", { sessionId: "s1", prompt: [] })
+            .pipe(
+              Effect.provideService(AcpProtocol.AcpOutgoingQueued, dispatched),
+              Effect.provideService(Scheduler.MaxOpsBeforeYield, 1),
+              Effect.provideService(Scheduler.Scheduler, controlledScheduler),
+              Effect.forkChild,
+            );
+          const revoker = yield* Effect.raceFirst(
+            Deferred.await(yieldedAfterConfirm),
+            Deferred.await(dispatched),
+          ).pipe(
+            Effect.andThen(
+              Effect.gen(function* () {
+                allowed = false;
+                yield* transport.notify("session/cancel", { sessionId: "s1" });
+                yield* Fiber.interrupt(prompt);
+              }),
+            ),
+            Effect.forkChild,
+          );
+          yield* Fiber.await(revoker);
+          yield* Fiber.await(prompt);
+
+          assert.isTrue(confirmed);
+          assert.isFalse(yieldedBeforeAck);
+          assert.isTrue(yield* Deferred.isDone(dispatched));
+          assert.deepEqual(yield* drainUntilFence(transport, output), [
+            "session/prompt",
+            "session/cancel",
+          ]);
+        }),
+      );
     }),
   );
 });

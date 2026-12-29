@@ -25,7 +25,7 @@ import {
   ResolvedKeybindingsConfig,
 } from "./keybindings.ts";
 import { EditorId, FileManagerRevealKind, RemoteOpenTarget } from "./editor.ts";
-import { ManagedPolicySummary } from "./managedPolicy.ts";
+import { DocumentsWorkFolder, ManagedPolicySummary } from "./managedPolicy.ts";
 import { ModelCapabilities, ModelCapabilityProfiles, ProviderOptionDescriptor } from "./model.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
 import { HostPressure } from "./resourceTelemetry.ts";
@@ -856,6 +856,43 @@ export class TelemetryLockedError extends Schema.TaggedError<TelemetryLockedErro
   }
 }
 
+/** `unconfirmed` means guards cannot trust the folder and must refuse. */
+export const SafetyFloorDocumentsState = Schema.Struct({
+  documentsWorkFolder: DocumentsWorkFolder,
+  status: Schema.Literals(["ok", "unconfirmed"]),
+});
+export type SafetyFloorDocumentsState = typeof SafetyFloorDocumentsState.Type;
+
+export const ServerSetDocumentsWorkFolderInput = Schema.Struct({
+  documentsWorkFolder: DocumentsWorkFolder,
+});
+export type ServerSetDocumentsWorkFolderInput = typeof ServerSetDocumentsWorkFolderInput.Type;
+
+export class SafetyFloorSettingsError extends Schema.TaggedError<SafetyFloorSettingsError>()(
+  "SafetyFloorSettingsError",
+  {
+    reason: Schema.Literals([
+      "not-saved",
+      "commit-uncertain",
+      "saved-not-applied",
+      "managed-locked",
+    ]),
+    settingsPath: Schema.optional(Schema.String),
+    managedBy: Schema.optional(Schema.String),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    const name = "Documents work folder";
+    const at = this.settingsPath === undefined ? "" : ` at ${this.settingsPath}`;
+    const closed = `${at}. Protection fails closed until it is saved again or JeonGu restarts.`;
+    if (this.reason === "not-saved") return `${name} was not saved${at}. Nothing changed.`;
+    if (this.reason === "commit-uncertain") return `${name} may not have been saved${closed}`;
+    if (this.reason === "saved-not-applied") return `${name} was saved but not applied${closed}`;
+    return `${name} is managed by ${this.managedBy ?? "your organization"} and cannot be changed.`;
+  }
+}
+
 export const ServerSetTelemetryTierInput = Schema.Struct({
   tier: TelemetryTier,
   /** When the user made the choice. Defaults to now. */
@@ -1275,6 +1312,8 @@ export const ServerConfig = Schema.Struct({
   settings: ServerSettingsFullWire,
   /** Present when an administrator's policy file manages this environment. */
   managedPolicy: Schema.optionalKey(ManagedPolicySummary),
+  /** The Documents folder agents may work in. Older servers omit it. */
+  documentsWorkFolder: Schema.optionalKey(SafetyFloorDocumentsState),
   shellResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
   /**
    * The shell can leave idle subagent children out of snapshots (`omitIdleSubagents`), and
@@ -1694,6 +1733,14 @@ export const ServerConfigStreamCheckStampsUpdatedEvent = Schema.Struct({
 export type ServerConfigStreamCheckStampsUpdatedEvent =
   typeof ServerConfigStreamCheckStampsUpdatedEvent.Type;
 
+export const ServerConfigStreamDocumentsWorkFolderUpdatedEvent = Schema.Struct({
+  version: Schema.Literal(1),
+  type: Schema.Literal("documentsWorkFolderUpdated"),
+  payload: SafetyFloorDocumentsState,
+});
+export type ServerConfigStreamDocumentsWorkFolderUpdatedEvent =
+  typeof ServerConfigStreamDocumentsWorkFolderUpdatedEvent.Type;
+
 export const ServerConfigStreamEvent = Schema.Union([
   ServerConfigStreamSnapshotEvent,
   ServerConfigStreamCompactSnapshotEvent,
@@ -1708,6 +1755,7 @@ export const ServerConfigStreamEvent = Schema.Union([
   ServerConfigStreamHostPressureUpdatedEvent,
   ServerConfigStreamDiscoveryUpdatedEvent,
   ServerConfigStreamCheckStampsUpdatedEvent,
+  ServerConfigStreamDocumentsWorkFolderUpdatedEvent,
 ]);
 export type ServerConfigStreamEvent = typeof ServerConfigStreamEvent.Type;
 

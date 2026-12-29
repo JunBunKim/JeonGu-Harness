@@ -11,6 +11,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import { layerSafetyFloorSettingsTest } from "../../../testkit/SafetyFloorSettingsTest.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../../background/HostPowerMonitor.ts";
@@ -42,7 +43,7 @@ const dependencies = ServerConfig.layerTest(process.cwd(), {
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
 );
 const layerTest = ProviderHostLive.layer.pipe(
-  Layer.provideMerge(ServerSecretStore.layer),
+  Layer.provideMerge(Layer.merge(ServerSecretStore.layer, layerSafetyFloorSettingsTest)),
   Layer.provideMerge(dependencies),
 );
 const windowsHost = HostProcess.Platform.defaultValue() === "win32";

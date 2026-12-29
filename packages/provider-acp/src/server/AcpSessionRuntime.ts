@@ -41,6 +41,15 @@ import {
   type AcpSessionModeState,
 } from "./runtimeModel.ts";
 
+const GATED_DISPATCH_METHODS: ReadonlySet<string> = new Set([
+  "initialize",
+  "session/new",
+  "session/load",
+  "session/resume",
+  "session/fork",
+  "session/prompt",
+]);
+
 function formatConfigOptionValue(value: string | boolean): string {
   return JSON.stringify(value);
 }
@@ -144,6 +153,8 @@ export interface AcpSessionRuntimeOptions {
   readonly onUndecodableNotification?: EffectAcpClient.AcpClientOptions["onUndecodableNotification"];
   /** Unadvertised model IDs accepted by the config option; the agent validates them. */
   readonly customModels?: ReadonlyArray<string>;
+  /** Synchronous guard revalidated atomically at outgoing wire admission for activation and prompts. */
+  readonly beforeDispatch?: () => EffectAcpErrors.AcpError | undefined;
 }
 
 export interface AcpSessionRequestLogEvent {
@@ -588,6 +599,13 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     Effect.forkIn(runtimeScope),
   );
 
+  const dispatchRefusals = new WeakSet<EffectAcpErrors.AcpError>();
+  const checkBeforeDispatch = (): EffectAcpErrors.AcpError | undefined => {
+    const refused = options.beforeDispatch?.();
+    if (refused !== undefined) dispatchRefusals.add(refused);
+    return refused;
+  };
+
   const acpContext = yield* Layer.build(
     EffectAcpClient.layerChildProcess(child, {
       ...(options.transformStdout ? { transformStdout: options.transformStdout } : {}),
@@ -612,6 +630,12 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         ? { onOutgoingResponseFailure: options.onOutgoingResponseFailure }
         : {}),
       ...(options.onOutgoingResponse ? { onOutgoingResponse: options.onOutgoingResponse } : {}),
+      ...(options.beforeDispatch === undefined
+        ? {}
+        : {
+            beforeOutgoingRequest: (method: string) =>
+              GATED_DISPATCH_METHODS.has(method) ? checkBeforeDispatch() : undefined,
+          }),
       ...(options.onUndecodableNotification
         ? { onUndecodableNotification: options.onUndecodableNotification }
         : {}),
@@ -1545,12 +1569,17 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             promptDispatchSemaphore.withPermit(
               Effect.gen(function* () {
                 const started = yield* getStartedState;
+                const refused = checkBeforeDispatch();
+                if (refused !== undefined) return yield* refused;
                 const requestPayload = {
                   sessionId: started.sessionId,
                   ...payload,
                 } satisfies EffectAcpSchema.PromptRequest;
                 const completed = yield* Deferred.make<void>();
                 const queued = yield* Deferred.make<void>();
+                const queuedSignals = promptOptions?.dispatched
+                  ? [queued, promptOptions.dispatched]
+                  : queued;
                 let active: AcpActivePrompt | undefined;
                 let exited = false;
                 const finishPrompt = Effect.suspend(() => {
@@ -1565,7 +1594,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                   acp.agent
                     .prompt(requestPayload)
                     .pipe(
-                      Effect.provideService(EffectAcpProtocol.AcpOutgoingQueued, queued),
+                      Effect.provideService(EffectAcpProtocol.AcpOutgoingQueued, queuedSignals),
                       Effect.ensuring(Deferred.succeed(queued, undefined)),
                     ),
                 ).pipe(Effect.ensuring(finishPrompt), Effect.forkIn(runtimeScope));
@@ -1582,9 +1611,6 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                     next.add(registered);
                     return next;
                   });
-                }
-                if (promptOptions?.dispatched) {
-                  yield* Deferred.succeed(promptOptions.dispatched, undefined);
                 }
                 return active;
               }).pipe(notificationSemaphore.withPermit),
@@ -1631,6 +1657,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             outcome._tag === "Settled"
               ? Effect.succeed(outcome.response)
               : joinPrompt(outcome.fiber),
+          ),
+          // Explicitly retire the runtime on a dispatch refusal so any held prompt or
+          // background work terminates before callers treat this error as a dead runtime.
+          Effect.tapError((error) =>
+            dispatchRefusals.has(error) ? retireRuntime(error) : Effect.void,
           ),
         ),
     // Cancel holds the dispatch permit so a replacement prompt cannot reach the agent ahead of

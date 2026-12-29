@@ -137,6 +137,7 @@ import { BackgroundActivitySettingsRow } from "./BackgroundActivitySettings";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
 import { StorageCleanupSections } from "./StorageSettings";
+import { DocumentsWorkFolderSection } from "./DocumentsWorkFolderSection";
 import { StaleProposalCardsSection } from "./StaleProposalCardsSection";
 import { UpdateTrackSwitchDialog } from "./UpdateTrackSwitchDialog";
 import { environmentIdsKey } from "~/state/environmentAtomList";
@@ -2789,7 +2790,8 @@ export function MaintenanceSettingsPanel() {
   const gt = useGT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
-  const { scope, environment, connectedEnvironments, configPending } = useSettingsScope();
+  const { scope, environment, environments, connectedEnvironments, configPending } =
+    useSettingsScope();
   const environmentId = environment?.environmentId ?? null;
   const isEnvironmentScope = scope.environmentIds.length === 1 && environmentId !== null;
   const hasServerTargets = connectedEnvironments.length > 0;
@@ -2901,7 +2903,10 @@ export function MaintenanceSettingsPanel() {
       <StorageCleanupSections />
 
       {scope.kind !== "project" && scope.kind !== "checkout" ? (
-        <StaleProposalCardsSection environments={connectedEnvironments} />
+        <>
+          <DocumentsWorkFolderSection environments={environments} />
+          <StaleProposalCardsSection environments={connectedEnvironments} />
+        </>
       ) : null}
 
       <SettingsSection id="diagnostics-section" title={gt`Diagnostics`}>

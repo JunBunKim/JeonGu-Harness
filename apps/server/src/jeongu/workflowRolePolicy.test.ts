@@ -85,7 +85,7 @@ describe("workflowRolePolicy", () => {
 
   it("enforces readOnly, disallowedTools, and writeRoots in evaluateClaudeSafetyFloor", () => {
     const cwd = "C:\\Users\\u\\Documents\\UNIFIED AI DOCUMENTS\\Instagram Automation";
-    const base = { userHome: "C:\\Users\\u", cwd };
+    const base = { userHome: "C:\\Users\\u", cwd, documentsWorkFolder: "UNIFIED AI DOCUMENTS" };
     const f = (t: string, i: Record<string, unknown>, rp: RP.WorkflowRolePolicy) =>
       evaluateClaudeSafetyFloor({ ...base, toolName: t, toolInput: i, rolePolicy: rp });
     const rp = { writeRoots: ["drafts/"] };

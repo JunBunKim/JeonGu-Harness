@@ -19,6 +19,10 @@ import { useNavigationState } from "@react-navigation/native";
 import { use, type ComponentProps } from "react";
 import { Platform, View } from "react-native";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
+import {
+  DOCUMENTS_WORK_FOLDER_COPY,
+  supportsDocumentsWorkFolder,
+} from "@t3tools/client-runtime/documents-work-folder";
 import { deriveProjectGroupLabel } from "@t3tools/client-runtime/state/project-grouping";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -307,13 +311,18 @@ function useSettingsIndexSections(): SettingsListSection[] {
       rows: [
         {
           ...serverPage("SettingsEnvironmentMaintenance", "arrow.clockwise", gt`Maintenance`),
-          terms:
-            selectedProjectKey === null &&
+          terms: [
+            ...(selectedProjectKey === null &&
             selectedTargets.some(
               (target) => target.serverConfig.environment.capabilities.agentFeedback,
             )
               ? [msg({ context: "settings search keyword" })`agent feedback`]
-              : [],
+              : []),
+            ...(selectedProjectKey === null &&
+            selectedTargets.some((target) => supportsDocumentsWorkFolder(target.serverConfig))
+              ? [DOCUMENTS_WORK_FOLDER_COPY.title]
+              : []),
+          ],
         },
         page("SettingsLabs", "flask", gt`Labs`),
         page("SettingsAbout", "info.circle", gt`About`),

@@ -16,6 +16,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import type { ProviderInstallState } from "@t3tools/contracts/providerSetup";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { AntigravitySettings } from "@t3tools/contracts/settings";
+import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -30,8 +31,10 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { layerSafetyFloorSettingsTest } from "../../../testkit/SafetyFloorSettingsTest.ts";
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../../background/HostPowerMonitor.ts";
 import * as ServerConfig from "../../config.ts";
@@ -223,10 +226,13 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     selected: AntigravityInstallation.AntigravityExecutable;
     failResolution: boolean;
     spawnErrorCode: string | undefined;
+    /** Runs inside spawner.spawn before returning the child handle. */
+    onAgentSpawn: Effect.Effect<void>;
   } = {
     selected: first,
     failResolution: false,
     spawnErrorCode: undefined,
+    onAgentSpawn: Effect.void,
   };
   if (options.usageVersion !== undefined) {
     controls.selected = { ...controls.selected, version: options.usageVersion };
@@ -309,7 +315,14 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
           }),
         });
       }
-      const handle = yield* spawner.spawn(command);
+      const isAgent = agentExecutables.has(command.command);
+      // Windows cannot start the fixture's shell script, so it runs the agent behind it.
+      const handle = yield* spawner.spawn(
+        windowsHost && isAgent
+          ? ChildProcess.make(nodePath, [mockAgentPath, ...command.args], command.options)
+          : command,
+      );
+      if (isAgent) yield* controls.onAgentSpawn;
       const environment = command.options.env ?? {};
       const env = (name: string) => {
         const value = environment[name];
@@ -326,7 +339,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
         credentialKeys: Object.keys(environment).filter((key) =>
           blockedCredentialKeys.has(key.toUpperCase()),
         ),
-        agent: agentExecutables.has(command.command),
+        agent: isAgent,
         handle,
       });
       return handle;
@@ -436,11 +449,162 @@ const layerDeps = ServerConfig.layerTest(process.cwd(), {
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 const layerTest = ProviderHostLive.layer.pipe(
-  Layer.provideMerge(ServerSecretStore.layer),
+  Layer.provideMerge(Layer.merge(ServerSecretStore.layer, layerSafetyFloorSettingsTest)),
   Layer.provideMerge(layerDeps),
 );
 
 it.layer(layerTest)("AntigravityDriver", (it) => {
+  it.effect("runs agy only while the saved Documents folder matches the live one", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({
+        environment: [
+          { name: "T3_ACP_AGENT_VERSION", value: "1.5.12" },
+          { name: "T3_ACP_SESSION_ID", value: "00000000-0000-4000-8000-000000000001" },
+        ],
+      });
+      const mirror = h.path.join(
+        (yield* ServerConfig.ServerConfig).stateDir,
+        "jeongu-safety-floor.json",
+      );
+      const live = '{"status":"ok","documentsWorkFolder":""}';
+      const other = '{"status":"ok","documentsWorkFolder":"Other"}';
+      const save = (contents: string) => h.fs.writeFileString(mirror, contents).pipe(Effect.orDie);
+      yield* Effect.addFinalizer(() => save(live));
+      let onScopeWrap: Effect.Effect<void> = Effect.void;
+      const baseScope = AgentScope.defaultValue();
+      const observedScope = {
+        ...baseScope,
+        wrap: (input: Parameters<typeof baseScope.wrap>[0]) =>
+          Effect.andThen(onScopeWrap, baseScope.wrap(input)),
+      };
+      const threadId = ThreadId.make("thread-documents-floor");
+      const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+      const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        cwd: h.profileDirectory,
+      });
+      const open = (suffix: string) =>
+        h.instance.orchestrationAdapter
+          .openSession({
+            threadId,
+            providerSessionId: ProviderSessionId.make(`provider-session-docs-${suffix}`),
+            modelSelection,
+            runtimePolicy,
+          })
+          .pipe(Effect.provideService(AgentScope, observedScope));
+      const agents = () => h.launches.filter((launch) => launch.agent);
+      const prompts = Effect.map(
+        h.readRequests,
+        (requests) => requests.filter((request) => request.method === "session/prompt").length,
+      );
+
+      // 1. Unconfirmed up front: refused before acquiring or spawning.
+      yield* save(other);
+      expect(String(yield* Effect.exit(open("initial")))).toMatch(
+        /could not confirm the Documents work folder/,
+      );
+      expect(agents().length).toBe(0);
+
+      // 2. Confirmed up front, then unconfirmed inside AcpSessionRuntime right before spawn.
+      yield* save(live);
+      onScopeWrap = save(other);
+      expect(String(yield* Effect.exit(open("scope-wrap")))).toMatch(
+        /could not confirm the Documents work folder/,
+      );
+      expect(agents().length).toBe(0);
+      onScopeWrap = Effect.void;
+
+      // 3. Confirmed until inside spawner.spawn: kills the child before any ACP traffic.
+      yield* save(live);
+      h.controls.onAgentSpawn = save(other);
+      expect(String(yield* Effect.exit(open("during-spawn")))).toMatch(
+        /could not confirm the Documents work folder/,
+      );
+      h.controls.onAgentSpawn = Effect.void;
+      expect(agents().length).toBe(1);
+      expect(yield* agents()[0]!.handle.isRunning).toBe(false);
+      expect(yield* h.readRequests).toEqual([]);
+
+      // 4. Confirmed through openSession + initialize, then unconfirmed before prompt.
+      yield* save(live);
+      const session = yield* open("live");
+      const providerThread = yield* session.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      expect(agents()).toHaveLength(2);
+      expect(agents()[1]?.environment.JEONGU_SAFETY_FLOOR_STATE).toBe(mirror);
+      expect(yield* prompts).toBe(0);
+
+      const now = yield* DateTime.now;
+      const runTurn = (ordinal: number) =>
+        Effect.gen(function* () {
+          yield* session.startTurn({
+            appThread: {
+              createdBy: "user",
+              creationSource: "web",
+              id: threadId,
+              projectId: ProjectId.make("project-documents-floor"),
+              title: "Documents floor",
+              providerInstanceId: h.instance.instanceId,
+              modelSelection,
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              activeProviderThreadId: providerThread.id,
+              lineage: {
+                parentThreadId: null,
+                relationshipToParent: null,
+                rootThreadId: threadId,
+              },
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+              deletedAt: null,
+            },
+            threadId,
+            runId: RunId.make(`run-documents-floor-${ordinal}`),
+            runOrdinal: ordinal,
+            providerTurnOrdinal: ordinal,
+            attemptId: RunAttemptId.make(`attempt-documents-floor-${ordinal}`),
+            rootNodeId: NodeId.make(`node-documents-floor-${ordinal}`),
+            providerThread,
+            message: {
+              createdBy: "user",
+              creationSource: "web",
+              messageId: MessageId.make(`msg-documents-floor-${ordinal}`),
+              text: "Say ok.",
+              attachments: [],
+            },
+            modelSelection,
+            runtimePolicy,
+          });
+          return yield* session.events.pipe(
+            Stream.filter((event) => event.type === "turn.terminal"),
+            Stream.runHead,
+          );
+        });
+
+      yield* save(other);
+      const blockedTurn = yield* runTurn(1);
+      expect(String(blockedTurn)).toMatch(/could not confirm the Documents work folder/);
+      expect(yield* agents()[1]!.handle.isRunning).toBe(false);
+      expect(yield* prompts).toBe(0);
+
+      yield* save(live);
+      yield* runTurn(2);
+      expect(agents()).toHaveLength(3);
+      expect(yield* prompts).toBe(1);
+    }),
+  );
+
   it.effect.skipIf(windowsHost)(
     "refreshes the selected executable and limits form capabilities to chat",
     () =>

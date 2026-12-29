@@ -944,7 +944,7 @@ describe("AntigravityAdapter profile MCP wait", () => {
         if (outcome === "stopped") {
           yield* runtime.cancel;
           assert.deepEqual(yield* Fiber.join(prompt), { stopReason: "cancelled" });
-          assert.isTrue(yield* Deferred.isDone(dispatched));
+          assert.isFalse(yield* Deferred.isDone(dispatched));
           assert.deepEqual(calls, ["cancel"]);
         } else {
           serverReady = true;
@@ -1072,6 +1072,7 @@ describe("AntigravityAdapter profile MCP wait", () => {
         ) =>
           Effect.gen(function* () {
             const text = payload.prompt[0]?.text ?? "";
+            if (text === "refused") return yield* acpTransportError("Blocked before dispatch.");
             if (text === "A") {
               yield* Deferred.succeed(firstArrived, undefined);
               // TestClock.adjust waits for everything this wake sets off, B included.
@@ -1102,6 +1103,9 @@ describe("AntigravityAdapter profile MCP wait", () => {
         mcpServers: [],
       } as unknown as Parameters<typeof flavor.makeRuntime>[0]);
       yield* runtime.handleSessionUpdate(() => Effect.void);
+
+      // A prompt refused before dispatch must not consume startup ordering protection.
+      yield* runtime.prompt({ prompt: [{ type: "text", text: "refused" }] }).pipe(Effect.flip);
 
       const first = yield* Effect.forkChild(
         runtime.prompt({ prompt: [{ type: "text", text: "A" }] }),
@@ -1181,7 +1185,7 @@ describe("AntigravityAdapter profile MCP wait", () => {
       yield* runtime.cancel;
 
       assert.deepEqual(yield* Fiber.join(steer), { stopReason: "cancelled" });
-      assert.isTrue(yield* Deferred.isDone(steerDispatched));
+      assert.isFalse(yield* Deferred.isDone(steerDispatched));
       assert.deepEqual(yield* Fiber.join(first), { stopReason: "cancelled" });
       assert.deepEqual(sent, ["A"]);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),

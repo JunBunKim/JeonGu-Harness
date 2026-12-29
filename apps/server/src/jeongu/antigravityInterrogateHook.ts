@@ -14,6 +14,8 @@ import {
 
 export const JEONGU_INTERROGATE_STATE_ENV = "JEONGU_INTERROGATE_STATE";
 export const JEONGU_INTERROGATE_STATE_FILENAME = "jeongu-interrogate-state.json";
+export const JEONGU_SAFETY_FLOOR_STATE_ENV = "JEONGU_SAFETY_FLOOR_STATE";
+export const JEONGU_SAFETY_FLOOR_STATE_FILENAME = "jeongu-safety-floor.json";
 export const JEONGU_ANTIGRAVITY_HOOK_NAME = "jeongu-interrogate-guard";
 const GUARD_FILENAME = "jeongu-antigravity-guard.mjs";
 
@@ -49,9 +51,10 @@ const emit = (j) => { if (done) return; done = true; try { process.stdout.write(
 const firstStr = (a, keys) => keys.map((k) => a[k]).find((v) => typeof v === "string" && v.trim().length > 0);
 const checkAntigravitySafetyFloor = (name, args) => {
   const userHome = process.env.USERPROFILE || process.env.HOME || NodeOS.homedir() || "", cwd = firstStr(args, ["Cwd", "cwd"]) ?? process.cwd();
+  const sfp = process.env.${JEONGU_SAFETY_FLOOR_STATE_ENV}, documentsWorkFolder = sfp ? readSafetyFloorMirror(sfp) : null;
   if (name === "grep_search" && Array.isArray(args.Includes)) {
     const searchPath = firstStr(args, ["SearchPath", "path"]);
-    for (const g of args.Includes) { const v = typeof g === "string" ? evaluateClaudeSafetyFloor({ toolName: "Grep", toolInput: { path: searchPath, glob: g }, userHome, cwd }) : null; if (v) return v; }
+    for (const g of args.Includes) { const v = typeof g === "string" ? evaluateClaudeSafetyFloor({ toolName: "Grep", toolInput: { path: searchPath, glob: g }, userHome, cwd, documentsWorkFolder }) : null; if (v) return v; }
   }
   const [toolName, toolInput] = READ_MAP.has(name) ? ["Read", { file_path: firstStr(args, ["Path", "AbsolutePath", "DirectoryPath", "file_path", "path"]) }]
     : WRITE_MAP.has(name) ? ["Write", { file_path: firstStr(args, ["Path", "TargetFile", "file_path", "path"]) }]
@@ -59,7 +62,7 @@ const checkAntigravitySafetyFloor = (name, args) => {
     : name === "find_by_name" ? ["Glob", { path: firstStr(args, ["SearchDirectory", "path"]), pattern: firstStr(args, ["Pattern", "pattern"]) }]
     : name === "run_command" ? ["Shell", { command: firstStr(args, ["CommandLine", "command"]) }]
     : name === "call_mcp_tool" ? ["mcp__" + args.ServerName + "__" + args.ToolName, args.Arguments && typeof args.Arguments === "object" ? args.Arguments : {}] : [name, args];
-  return evaluateClaudeSafetyFloor({ toolName, toolInput, userHome, cwd });
+  return evaluateClaudeSafetyFloor({ toolName, toolInput, userHome, cwd, documentsWorkFolder });
 };
 process.on("uncaughtException", () => emit(DENY)); process.on("unhandledRejection", () => emit(DENY));
 try {

@@ -83,6 +83,7 @@ import * as IssueTrackerRegistry from "./issue/IssueTrackerRegistry.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as RunDiagnostics from "./jeongu/RunDiagnostics.ts";
 import * as RunDiagnosticsStore from "./jeongu/RunDiagnosticsStore.ts";
+import * as SafetyFloorSettingsService from "./jeongu/SafetyFloorSettingsService.ts";
 import * as PullRequestFilesViewed from "./persistence/PullRequestFilesViewed.ts";
 import * as PullRequestReviewGuides from "./persistence/PullRequestReviewGuides.ts";
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
@@ -335,6 +336,10 @@ const layerServerSettings = ServerSettings.layer.pipe(
   Layer.provide(ServerSecretStore.layer),
   Layer.provideMerge(ManagedPolicy.layer),
   Layer.provideMerge(SqlitePersistence.layerConfig),
+);
+
+const layerSafetyFloorSettings = SafetyFloorSettingsService.layer.pipe(
+  Layer.provide([ManagedPolicy.layer, SqlitePersistence.layerConfig]),
 );
 
 const layerNativeTelemetry = NativeTelemetryClient.layer.pipe(
@@ -928,9 +933,9 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       Layer.provide(layerNativeTelemetry),
     ),
   ),
-  // One gate for the server, below hydration so the Claude adapter sees it: layers memoize by
-  // reference, so the runtime layer shares it.
-  Layer.provideMerge(ProviderInstallationGate.layer),
+  // One gate and one Documents folder for the server, below hydration so the provider adapters see
+  // them: layers memoize by reference, so the runtime layer shares them.
+  Layer.provideMerge(Layer.merge(ProviderInstallationGate.layer, layerSafetyFloorSettings)),
   // Provider hydration builds the Claude runner, which reports agents to the same scanner the
   // terminal and preview layers share.
   Layer.provideMerge(layerPortScanner),

@@ -115,6 +115,7 @@ import { AgentScope, createScopeStopper } from "@t3tools/shared/AgentScope";
 import * as LaunchedChild from "../../process/launchedChild.ts";
 import { INTERROGATE_DENY_MESSAGE, isInterrogateMode } from "../../jeongu/interrogatePolicy.ts";
 import { evaluateClaudeSafetyFloor } from "../../jeongu/claudeSafetyFloor.mjs";
+import { makeDocumentsWorkFolderReader } from "../../jeongu/documentsWorkFolder.ts";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -7246,6 +7247,7 @@ export interface ClaudeAdapterOptions {
   readonly modelCatalog?: Effect.Effect<ClaudeModelCatalog>;
   readonly environment: NodeJS.ProcessEnv;
   readonly attachmentsDir: string;
+  readonly documentsWorkFolder: () => string | null;
   readonly fileSystem: FileSystem.FileSystem;
   readonly path: Path.Path;
   readonly random: SecureRandom.SecureRandom["Service"];
@@ -16147,15 +16149,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             } satisfies PermissionResult;
           }
 
-          const safety = evaluateClaudeSafetyFloor({
-            toolName,
-            toolInput,
-            userHome: hostHome,
-            ...(context.input.runtimePolicy.cwd === null
-              ? {}
-              : { cwd: context.input.runtimePolicy.cwd }),
-            rolePolicy: context.input.runtimePolicy.rolePolicy,
-          });
+          const checkSafetyFloor = (input: Record<string, unknown>) =>
+            evaluateClaudeSafetyFloor({
+              toolName,
+              toolInput: input,
+              userHome: hostHome,
+              ...(context.input.runtimePolicy.cwd === null
+                ? {}
+                : { cwd: context.input.runtimePolicy.cwd }),
+              rolePolicy: context.input.runtimePolicy.rolePolicy,
+              documentsWorkFolder: adapterOptions.documentsWorkFolder(),
+            });
+          const safety = checkSafetyFloor(toolInput);
           if (safety !== null) {
             return {
               behavior: "deny",
@@ -16266,7 +16271,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           );
           if (!(yield* Deferred.isDone(decision))) yield* cancelWithdrawnRequest(artifacts);
 
-          return permissionResultFromDecision({
+          const permissionResult = permissionResultFromDecision({
             toolName,
             ...resolvedDecision,
             toolInput,
@@ -16276,6 +16281,17 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? {}
               : { suggestions: callbackOptions.suggestions }),
           });
+          if (permissionResult.behavior === "allow") {
+            const rechecked = checkSafetyFloor(permissionResult.updatedInput ?? toolInput);
+            if (rechecked !== null) {
+              return {
+                behavior: "deny",
+                message: rechecked.reason,
+                toolUseID: callbackOptions.toolUseID,
+              } satisfies PermissionResult;
+            }
+          }
+          return permissionResult;
         });
 
         const canUseTool: CanUseTool = (toolName, toolInput, callbackOptions) =>
@@ -16795,6 +16811,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               userHome: hostHome,
               ...(cwd === undefined ? {} : { cwd }),
               rolePolicy: turnInput.runtimePolicy.rolePolicy,
+              documentsWorkFolder: adapterOptions.documentsWorkFolder(),
             });
             return Promise.resolve(
               safety === null
@@ -19951,6 +19968,7 @@ export const createClaudeAdapter = Effect.fn("ClaudeAdapterDriver.create")(
       settings: { ...config, enabled, binaryPath },
       environment: claudeEnvironment,
       attachmentsDir: serverConfig.attachmentsDir,
+      documentsWorkFolder: yield* makeDocumentsWorkFolderReader(serverConfig.stateDir),
       fileSystem,
       path,
       random,

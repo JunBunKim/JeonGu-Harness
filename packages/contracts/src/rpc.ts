@@ -429,6 +429,9 @@ import {
   ServerProcessResourceHistoryResult,
   ServerSignalProcessInput,
   ServerSignalProcessResult,
+  SafetyFloorDocumentsState,
+  SafetyFloorSettingsError,
+  ServerSetDocumentsWorkFolderInput,
   ServerSetTelemetryTierInput,
   ServerReportClientErrorInput,
   ServerTelemetryStatus,
@@ -722,6 +725,7 @@ export const WS_METHODS = {
   serverRetryResourceTelemetry: "server.retryResourceTelemetry",
   serverCheckOtlpEndpoint: "server.checkOtlpEndpoint",
   serverSetTelemetryTier: "server.setTelemetryTier",
+  serverSetDocumentsWorkFolder: "server.setDocumentsWorkFolder",
   serverReportClientError: "server.reportClientError",
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
   serverPrepareTriage: "server.prepareTriage",
@@ -1371,6 +1375,12 @@ const WsServerSetTelemetryTierRpc = Rpc.make(WS_METHODS.serverSetTelemetryTier, 
   payload: ServerSetTelemetryTierInput,
   success: ServerTelemetryStatus,
   error: Schema.Union([TelemetryLockedError, ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+const WsServerSetDocumentsWorkFolderRpc = Rpc.make(WS_METHODS.serverSetDocumentsWorkFolder, {
+  payload: ServerSetDocumentsWorkFolderInput,
+  success: SafetyFloorDocumentsState,
+  error: Schema.Union([SafetyFloorSettingsError, EnvironmentAuthorizationError]),
 });
 
 /** Answers whether the report was queued; false below Full or when throttled. */
@@ -2629,6 +2639,8 @@ export const WsSubscribeServerConfigRpc = Rpc.make(WS_METHODS.subscribeServerCon
     discoveryDeltas: Schema.optional(Schema.Boolean),
     /** Send checkedAt-only provider and usage-limit polls as `checkStampsUpdated`; older clients reject the event type. */
     checkStampDeltas: Schema.optional(Schema.Boolean),
+    /** Send Documents folder saves as `documentsWorkFolderUpdated`; older clients reject the event type. */
+    documentsWorkFolder: Schema.optional(Schema.Boolean),
     /**
      * Digest from `serverConfigSnapshotDigest` of the `ServerConfig` this client already holds.
      * When it matches, the server replies with `snapshotUnchanged` instead of resending the
@@ -2953,6 +2965,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerRetryResourceTelemetryRpc,
   WsServerCheckOtlpEndpointRpc,
   WsServerSetTelemetryTierRpc,
+  WsServerSetDocumentsWorkFolderRpc,
   WsServerReportClientErrorRpc,
   WsServerListTextGeneratorModelsRpc,
   WsServerPrepareTriageRpc,

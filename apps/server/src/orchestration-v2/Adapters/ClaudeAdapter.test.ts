@@ -88,7 +88,11 @@ import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as TestClock from "effect/testing/TestClock";
 
+import { layerSafetyFloorSettingsTest } from "../../../testkit/SafetyFloorSettingsTest.ts";
 import { attachmentRelativePath } from "../../attachmentStore.ts";
+import * as ServerConfig from "../../config.ts";
+import { makeDocumentsWorkFolderReader } from "../../jeongu/documentsWorkFolder.ts";
+import { SafetyFloorSettingsService } from "../../jeongu/SafetyFloorSettingsService.ts";
 import { agentTools } from "../../mcp/resolveAgentTools.ts";
 import { StdioRoutes } from "../../mcp/StdioMcp.ts";
 import { prepareClaudeStdio } from "./ClaudeStdio.ts";
@@ -196,6 +200,7 @@ const wakeResult = F.result({ result: WAKE_ASSISTANT_TEXT, origin: { kind: "task
 interface ClaudeHarnessOptions {
   readonly settings?: ClaudeSettings;
   readonly environment?: NodeJS.ProcessEnv;
+  readonly documentsWorkFolder?: ClaudeAdapter.ClaudeAdapterOptions["documentsWorkFolder"];
   readonly modelCatalog?: Effect.Effect<ClaudeModelCatalog>;
   readonly routeModelCatalog?: ClaudeAdapter.ClaudeAdapterOptions["routeModelCatalog"];
   readonly onSessionInit?: ClaudeAdapter.ClaudeAdapterOptions["onSessionInit"];
@@ -267,6 +272,7 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
     settings: options.settings ?? DEFAULT_CLAUDE_SETTINGS,
     environment: options.environment ?? {},
     attachmentsDir,
+    documentsWorkFolder: options.documentsWorkFolder ?? (() => null),
     fileSystem,
     path,
     random,
@@ -2212,7 +2218,14 @@ describe.concurrent("approvals, permissions, settings restrictions & plan mode",
     "enforces the in-process PreToolUse and canUseTool safety floor in full-access mode",
     () =>
       Effect.gen(function* () {
-        const h = yield* makeClaudeHarness({ runtimePolicy: { runtimeMode: "full-access" } });
+        const fs = yield* FileSystem.FileSystem;
+        const { stateDir } = yield* ServerConfig.ServerConfig;
+        const safetyFloor = yield* SafetyFloorSettingsService;
+        yield* safetyFloor.setDocumentsWorkFolder("My Work");
+        const h = yield* makeClaudeHarness({
+          runtimePolicy: { runtimeMode: "full-access" },
+          documentsWorkFolder: yield* makeDocumentsWorkFolderReader(stateDir),
+        });
         yield* h.startTurn("Inspect workspace.");
         const opts = h.claude.latestOptions();
         assert.equal(opts?.permissionMode, "bypassPermissions");
@@ -2268,9 +2281,91 @@ describe.concurrent("approvals, permissions, settings restrictions & plan mode",
           assert.deepEqual(yield* invokePreTool("Bash", { command }, "sf-ok"), {});
         }
         assert.lengthOf(h.harness.eventsOf("runtime_request.updated"), 0);
+        // Both tool gates follow the live folder, and only while the saved mirror agrees with it.
+        const toolInput = { file_path: "C:\\Users\\tester\\Documents\\My Work\\a.md" };
+        const expectWrite = Effect.fnUntraced(function* (outcome: "deny" | "ask", why: string) {
+          const hooked = yield* invokePreTool("Write", toolInput, "sf-folder");
+          const hookedDecision =
+            "hookSpecificOutput" in hooked &&
+            hooked.hookSpecificOutput?.hookEventName === "PreToolUse"
+              ? hooked.hookSpecificOutput.permissionDecision
+              : "ask";
+          assert.equal(hookedDecision, outcome, why);
+          const decided = yield* Effect.raceFirst(
+            h.claude
+              .requestToolPermission({ toolName: "Write", toolInput, toolUseID: "sf-folder" })
+              .pipe(Effect.map((result) => result?.behavior)),
+            h.harness.awaitRequest().pipe(Effect.as("ask")),
+          );
+          assert.equal(decided, outcome, why);
+        });
+        const mirror = `${stateDir}/jeongu-safety-floor.json`;
+        const saved = '{"status":"ok","documentsWorkFolder":"My Work"}';
+        for (const other of [saved.replace("My Work", ""), '{"status":"unconfirmed"}']) {
+          yield* fs.writeFileString(mirror, other);
+          yield* expectWrite("deny", other);
+        }
+        // A folder in the mirror's place makes the save fail, which leaves the live folder unconfirmed.
+        yield* fs.remove(mirror);
+        yield* fs.makeDirectory(mirror);
+        yield* Effect.flip(safetyFloor.setDocumentsWorkFolder("My Work"));
+        yield* fs.remove(mirror, { recursive: true, force: true });
+        yield* fs.writeFileString(mirror, saved);
+        yield* expectWrite("deny", "live folder unconfirmed");
+        yield* safetyFloor.setDocumentsWorkFolder("My Work");
+        yield* expectWrite("ask", "live folder and mirror agree");
+
+        // Pending user approvals must revalidate the live Documents policy before returning allow.
+        yield* safetyFloor.setDocumentsWorkFolder("");
+        const approvalHarness = yield* makeClaudeHarness({
+          runtimePolicy: { runtimeMode: "approval-required" },
+          documentsWorkFolder: yield* makeDocumentsWorkFolderReader(stateDir),
+        });
+        yield* approvalHarness.startTurn("Write a note.");
+        const looseInput = { file_path: "C:\\Users\\tester\\Documents\\loose.md" };
+        const seen = new Set<string>();
+        const approveWhile = Effect.fnUntraced(function* (
+          id: string,
+          whilePending: Effect.Effect<void>,
+        ) {
+          const perm = yield* approvalHarness.claude
+            .requestToolPermission({ toolName: "Write", toolInput: looseInput, toolUseID: id })
+            .pipe(Effect.forkScoped);
+          const req = yield* approvalHarness.harness.awaitRequest((r) => !seen.has(r.id));
+          seen.add(req.id);
+          yield* whilePending;
+          yield* approvalHarness.runtime.respondToRuntimeRequest({
+            requestId: req.id,
+            decision: "accept",
+          });
+          return (yield* Fiber.join(perm))?.behavior;
+        });
+        assert.equal(yield* approveWhile("sf-pending-ok", Effect.void), "allow");
+        assert.equal(
+          yield* approveWhile(
+            "sf-pending-tightened",
+            safetyFloor.setDocumentsWorkFolder("My Work").pipe(Effect.asVoid, Effect.orDie),
+          ),
+          "deny",
+        );
+        yield* safetyFloor.setDocumentsWorkFolder("");
+        assert.equal(
+          yield* approveWhile(
+            "sf-pending-unconfirmed",
+            fs.writeFileString(mirror, '{"status":"unconfirmed"}').pipe(Effect.orDie),
+          ),
+          "deny",
+        );
       }).pipe(
         Effect.provideService(HostProcess.HomeDirectory, "C:\\Users\\tester"),
-        Effect.provide(layerAdapterTest),
+        Effect.provide(
+          layerSafetyFloorSettingsTest.pipe(
+            Layer.provideMerge(
+              ServerConfig.layerTest(process.cwd(), { prefix: "t3-claude-documents-" }),
+            ),
+            Layer.provideMerge(layerAdapterTest),
+          ),
+        ),
       ),
   );
 

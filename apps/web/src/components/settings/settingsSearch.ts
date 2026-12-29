@@ -3,6 +3,8 @@ import { isElectron } from "~/env";
 import { isMacPlatform, isWindowsPlatform, normalizeSearchText } from "~/lib/utils";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { STATIC_KEYBINDING_COMMANDS, type KeybindingCommand } from "@t3tools/contracts/keybindings";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import { supportsDocumentsWorkFolder } from "@t3tools/client-runtime/documents-work-folder";
 import { languageSearchTerms } from "@t3tools/client-runtime/locales";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import {
@@ -77,6 +79,7 @@ export interface SettingsSearchItem {
   readonly peerLinksOnly?: boolean;
   readonly fastWorktreeCheckoutOnly?: boolean;
   readonly deleteOldToolCallsOnly?: boolean;
+  readonly documentsWorkFolderOnly?: boolean;
   readonly agentFeedbackOnly?: boolean;
   readonly textGeneratorsOnly?: boolean;
   readonly secondary?: boolean;
@@ -95,6 +98,7 @@ export interface SettingsSearchAvailability {
   readonly hasPeerLinkHost?: boolean;
   readonly hasFastWorktreeCheckoutEnvironment?: boolean;
   readonly hasDeleteOldToolCallsEnvironment?: boolean;
+  readonly hasDocumentsWorkFolderEnvironment?: boolean;
   readonly hasAgentFeedbackEnvironment?: boolean;
   /** An environment without a provider allow-list, which hides text generators. */
   readonly hasTextGeneratorsEnvironment?: boolean;
@@ -1237,6 +1241,14 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "documents-work-folder",
+    title: msg("Documents work folder"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    documentsWorkFolderOnly: true,
+    searchTerms: [msg("agents safety protection new files location directory restrict turn off")],
+  },
+  {
     id: "agent-feedback",
     title: msg("Agent feedback"),
     to: "/settings/maintenance",
@@ -1862,6 +1874,7 @@ export function getSettingsSearchTargetScope(targetId: string) {
         title: item.title,
         scope: item.scope ?? SETTINGS_CATEGORY_SCOPES[item.to],
         ...(item.requiresThreadAutoSettlement ? { requiresThreadAutoSettlement: true } : {}),
+        ...(item.documentsWorkFolderOnly ? { documentsWorkFolderOnly: true } : {}),
         ...(item.agentFeedbackOnly ? { agentFeedbackOnly: true } : {}),
       }
     : null;
@@ -1892,6 +1905,27 @@ export function getThreadAutoSettlementSearchAvailability(
       scope.kind !== "unavailable" &&
       selected.length > 0 &&
       selected.every((environment) => eligibleEnvironmentIds.includes(environment.environmentId)),
+  };
+}
+
+export function getDocumentsWorkFolderSearchAvailability(
+  environments: readonly (AutoSettlementSearchEnvironment & {
+    readonly serverConfig: Pick<ServerConfig, "documentsWorkFolder"> | null;
+  })[],
+  scope?: Pick<ResolvedSettingsScope, "kind" | "environmentIds">,
+) {
+  const supported = environments.filter(
+    (environment) =>
+      environment.connection.phase === "connected" &&
+      supportsDocumentsWorkFolder(environment.serverConfig),
+  );
+  const eligibleEnvironmentIds = supported.map((environment) => environment.environmentId);
+  return {
+    eligibleEnvironmentIds,
+    isTargetAvailable:
+      scope !== undefined &&
+      scope.kind !== "unavailable" &&
+      supported.some((environment) => scope.environmentIds.includes(environment.environmentId)),
   };
 }
 
@@ -1956,6 +1990,7 @@ export function filterAvailableSettingsSearchItems(
       (!item.fastWorktreeCheckoutOnly ||
         availability.hasFastWorktreeCheckoutEnvironment === true) &&
       (!item.deleteOldToolCallsOnly || availability.hasDeleteOldToolCallsEnvironment === true) &&
+      (!item.documentsWorkFolderOnly || availability.hasDocumentsWorkFolderEnvironment === true) &&
       (!item.agentFeedbackOnly || availability.hasAgentFeedbackEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true),

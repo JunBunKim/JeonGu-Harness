@@ -60,13 +60,14 @@ it.layer(layerPolicy)("ManagedPolicy.load", (it) => {
             // Removed since; locked off, it carries over as a locked empty list.
             simlockDeviceHostsEnabled: { value: false, locked: true },
           },
+          limits: { documentsWorkFolder: { value: "Secret", locked: true } },
         }),
       );
       assert.deepEqual(policy.summary, {
         organization: "Example Corp",
         supportUrl: "https://it.example/t3",
         lockedSettings: ["storageCleanup.logsAfterDays", "simlockDeviceHosts"],
-        limits: { linkedEnvironments: false, mcpGateway: false },
+        limits: { linkedEnvironments: false, mcpGateway: false, documentsWorkFolderLocked: true },
       });
     }),
   );
