@@ -108,6 +108,19 @@ const EXECUTABLE = {
 };
 
 describe("untrustedGitConfig", () => {
+  it.effect("creates nothing through a linked isolation folder", () =>
+    Effect.gen(function* () {
+      const { root, refusal } = yield* makeFixture;
+      const elsewhere = NodePath.join(root, "elsewhere");
+      yield* Effect.promise(async () => {
+        await NodeFSP.mkdir(elsewhere);
+        await NodeFSP.symlink(elsewhere, NodePath.join(root, "isolation"), "junction");
+      });
+      expect((yield* refusal()).reason).toBe("reparse-point");
+      expect(yield* Effect.promise(() => NodeFSP.readdir(elsewhere))).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("accepts only worktrees of the audited repository", () =>
     Effect.gen(function* () {
       const { root, repo, audit } = yield* makeFixture;

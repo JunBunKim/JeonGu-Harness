@@ -50,18 +50,27 @@ export const assertNoAmbientCredentials = Effect.gen(function* () {
  */
 const requireFreshState = Effect.fnUntraced(function* (
   config: ServerConfig.ServerConfig["Service"],
-  claimPath: string,
+  isolationDir: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  // Everything `ensureServerDirectories` and the audit create or write in.
   for (const folder of [
+    config.baseDir,
     config.stateDir,
+    isolationDir,
     config.worktreesDir,
     config.attachmentsDir,
     config.logsDir,
     config.providerLogsDir,
     config.terminalLogsDir,
     config.providerStatusCacheDir,
+    ...[
+      config.keybindingsConfigPath,
+      config.settingsPath,
+      config.anonymousIdPath,
+      config.serverRuntimeStatePath,
+    ].map((file) => path.dirname(file)),
   ]) {
     yield* inspectPlannedFolder(folder);
   }
@@ -75,7 +84,7 @@ const requireFreshState = Effect.fnUntraced(function* (
   const state = yield* entries(path.dirname(config.dbPath));
   const used =
     state.some((name) => /^(?:state(?:v2)?\.sqlite|\.v2-import-)/iu.test(name)) ||
-    (yield* fs.exists(claimPath)) ||
+    (yield* entries(isolationDir)).length > 0 ||
     (yield* entries(config.worktreesDir)).length > 0;
   if (!used) return;
   return yield* new UntrustedModeError({
@@ -146,7 +155,7 @@ export const enterUntrustedMode = Effect.fn("untrustedMode.enter")(function* (
   const claimPath = path.join(isolationDir, "repository");
 
   const platform = yield* HostProcess.Platform;
-  yield* requireFreshState(config, claimPath);
+  yield* requireFreshState(config, isolationDir);
   yield* ServerConfig.ensureServerDirectories(config);
   yield* fs.makeDirectory(config.cwd, { recursive: true });
   yield* fs.makeDirectory(path.dirname(config.serverTracePath), { recursive: true });

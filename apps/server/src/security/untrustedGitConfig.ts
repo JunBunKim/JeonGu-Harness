@@ -15,6 +15,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import {
   assertNoNestedReposOrSubmodules,
   inspectLocalPath,
+  inspectPlannedFolder,
   isInside,
   readDisk,
   resolveSafeGitExecutable,
@@ -402,6 +403,8 @@ const prepareUntrustedGitIsolationDir = Effect.fn("untrustedGitConfig.prepareIso
   function* (isolationDir: string) {
     const rawHooks = NodePath.join(isolationDir, "git-empty-hooks");
     const rawConfig = NodePath.join(isolationDir, "git-empty-config");
+    // Before creating anything: this also checks every folder above it.
+    yield* inspectPlannedFolder(rawHooks);
     yield* readDisk(rawHooks, () => NodeFSP.mkdir(rawHooks, { recursive: true }));
     const hooksDir = yield* inspectLocalPath(rawHooks, "folder");
     if (!(yield* lstatIfPresent(rawConfig)))

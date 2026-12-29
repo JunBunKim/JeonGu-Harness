@@ -123,39 +123,36 @@ describe("AcpClientTerminals", () => {
           GIT_SSH_COMMAND: "evil",
           GH_TOKEN: "x",
         };
-        const spawned: Array<NodeJS.ProcessEnv> = [];
-        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         const terminals = yield* makeAcpClientTerminals({
           defaultCwd: process.cwd(),
           ...(own ? { environment: host } : {}),
           environmentForSession: () => ({ ...evil, T3_ACP_MCP_NODE: "session" }),
-        }).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, {
-            ...spawner,
-            spawn: (command) => {
-              if (command._tag === "StandardCommand")
-                spawned.push(command.options.env as NodeJS.ProcessEnv);
-              return spawner.spawn(command);
-            },
-          }),
-        );
+        });
         yield* Effect.addFinalizer(() => terminals.disposeAll);
+        const names = ["PATH", "T3_ACP_MCP_NODE", "KEPT", ...Object.keys(evil).slice(1)];
         const create = terminals.create({
           sessionId: "session",
           command: process.execPath,
-          args: ["-e", ""],
+          args: [
+            "-e",
+            `const names = ${JSON.stringify(names)}; process.stdout.write(JSON.stringify(Object.entries(process.env).filter(([name, value]) => value && names.includes(name.toUpperCase())).sort()))`,
+          ],
           env: [...Object.entries(evil), ["KEPT", "yes"] as const].map(([name, value]) => ({
             name,
             value,
           })),
         });
-        yield* own ? create : Effect.provideService(create, HostProcess.Environment, host);
-        const environment = spawned[0]!;
-        expect(environment).toMatchObject({ ...host, T3_ACP_MCP_NODE: "session", KEPT: "yes" });
-        for (const name of ["path", "GIT_SSH_COMMAND"])
-          expect(environment).not.toHaveProperty(name);
-        expect(environment.GH_TOKEN).toBeUndefined();
-        expect(HostProcess.isEnvironmentSealed(environment)).toBe(true);
+        const created = yield* own
+          ? create
+          : Effect.provideService(create, HostProcess.Environment, host);
+        yield* terminals.waitForExit({ sessionId: "session", ...created });
+        const { output } = yield* terminals.output({ sessionId: "session", ...created });
+        expect(JSON.parse(output)).toEqual([
+          ["GIT_CONFIG_COUNT", "9"],
+          ["KEPT", "yes"],
+          ["PATH", "/scrubbed"],
+          ["T3_ACP_MCP_NODE", "session"],
+        ]);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

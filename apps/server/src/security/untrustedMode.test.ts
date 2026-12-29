@@ -22,6 +22,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Runtime from "effect/Runtime";
+import * as TestClock from "effect/testing/TestClock";
 
 import { runCliWith } from "../binCli.ts";
 import * as ServerConfig from "../config.ts";
@@ -95,21 +96,22 @@ it.layer(NodeServices.layer)("enterUntrustedMode", (it) => {
       GIT_CONFIG_COUNT: "1",
       T3CODE_LAN: "true",
     };
-    const enter = (rawRepoPath: string, home = "home") =>
+    const configFor = (home: string) =>
       Effect.gen(function* () {
         const baseDir = path.join(root, home);
-        const config = {
+        return {
           ...(yield* ServerConfig.ServerConfig),
           baseDir,
           ...(yield* ServerConfig.deriveServerPaths(baseDir, undefined)),
         };
-        return yield* enterUntrustedMode(config, rawRepoPath);
-      }).pipe(
         // The test layer prepares its own folder, so `home` stays as the test left it.
-        Effect.provide(ServerConfig.layerTest(root, path.join(root, "template"))),
+      }).pipe(Effect.provide(ServerConfig.layerTest(root, path.join(root, "template"))));
+    const enter = (rawRepoPath: string, home = "home") =>
+      configFor(home).pipe(
+        Effect.flatMap((config) => enterUntrustedMode(config, rawRepoPath)),
         Effect.provideService(HostProcess.Environment, environment),
       );
-    return { fs, path, root, repo, tools, environment, enter };
+    return { fs, path, root, repo, tools, environment, configFor, enter };
   });
 
   it.effect("hardens the whole process, and nothing puts the raw PATH back", () =>
@@ -166,38 +168,53 @@ it.layer(NodeServices.layer)("enterUntrustedMode", (it) => {
 
   it.effect("refuses a data folder that a link leads out of, before changing anything", () =>
     Effect.gen(function* () {
-      const { fs, path, root, repo, environment, enter } = yield* makeFixture;
-      for (const linked of [".", "worktrees", "userdata", "userdata/attachments"]) {
-        const elsewhere = path.join(root, "elsewhere", linked);
-        const home = path.join(root, "linked", linked);
-        yield* fs.makeDirectory(path.join(elsewhere, "attachments"), { recursive: true });
-        // Preparing a data folder deletes uploads this old.
-        const uploads = [elsewhere, path.join(elsewhere, "attachments")].map((folder) =>
-          path.join(folder, "stale.part"),
+      const { fs, path, root, repo, environment, configFor, enter } = yield* makeFixture;
+      const [home, elsewhere] = [path.join(root, "linked"), path.join(root, "elsewhere")];
+      const config = yield* configFor("linked");
+      const upload = path.join(config.attachmentsDir, "stale.part");
+      yield* TestClock.adjust("2 hours");
+      for (const linked of [
+        ".",
+        "worktrees",
+        "userdata",
+        "userdata/attachments",
+        "userdata/untrusted",
+      ]) {
+        const link = path.join(home, linked);
+        yield* fs.makeDirectory(path.join(elsewhere, linked), { recursive: true });
+        yield* fs.makeDirectory(path.dirname(link), { recursive: true });
+        yield* Effect.promise(() =>
+          NodeFSP.symlink(path.join(elsewhere, linked), link, "junction"),
         );
-        for (const upload of uploads) {
-          yield* fs.writeFileString(upload, "kept");
-          yield* fs.utimes(upload, 0, 0);
-        }
-        yield* fs.makeDirectory(path.dirname(home), { recursive: true });
-        yield* Effect.promise(() => NodeFSP.symlink(elsewhere, home, "junction"));
-        const listing = Effect.forEach(["linked", "elsewhere"], (name) =>
-          fs.readDirectory(path.join(root, name), { recursive: true }),
-        );
-        const before = yield* listing;
+        yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+        yield* fs.writeFileString(upload, "kept");
+        yield* fs.utimes(upload, 0, 0);
+        yield* fs.chmod(config.stateDir, 0o755);
+        const state = Effect.all([
+          Effect.forEach([home, elsewhere], (folder) =>
+            fs.readDirectory(folder, { recursive: true }),
+          ),
+          Effect.map(fs.stat(config.stateDir), ({ mode }) => mode),
+        ]);
+        const before = yield* state;
 
         const refusal = yield* Effect.flip(enter(repo, "linked"));
         assert.propertyVal(refusal, "reason", "reparse-point", linked);
-        yield* runCliWith(
-          ["serve", "--untrusted", repo, "--base-dir", path.join(root, "linked"), "--port", "1"],
-          { version: "0.0.0" },
-        ).pipe(
+        yield* runCliWith(["serve", "--untrusted", repo, "--base-dir", home, "--port", "1"], {
+          version: "0.0.0",
+        }).pipe(
           Effect.provideService(HostProcess.Environment, environment),
           Effect.provide(Layer.mergeAll(NodeCrypto.layer, NetService.layer, FetchHttpClient.layer)),
           Effect.flip,
         );
-        assert.deepEqual(yield* listing, before, linked);
-        yield* Effect.promise(() => NodeFSP.unlink(home));
+        assert.deepEqual(yield* state, before, linked);
+
+        // Preparing this same folder would have deleted the upload.
+        yield* ServerConfig.ensureServerDirectories(config);
+        assert.isFalse(yield* fs.exists(upload), linked);
+        yield* Effect.promise(() => NodeFSP.unlink(link));
+        yield* fs.remove(home, { recursive: true, force: true });
+        yield* fs.remove(elsewhere, { recursive: true });
       }
     }),
   );
@@ -251,6 +268,7 @@ it.layer(NodeServices.layer)("enterUntrustedMode", (it) => {
         "userdata/statev2.sqlite",
         "userdata/state.sqlite",
         "userdata/.v2-import-41-a1B2c3/state.sqlite",
+        "userdata/untrusted/git-empty-config",
         "worktrees/repo/branch/file",
       ].entries()) {
         const file = path.join(root, `used-${index}`, left);
