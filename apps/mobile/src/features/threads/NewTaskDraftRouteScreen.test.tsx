@@ -137,6 +137,7 @@ vi.mock("react-native-reanimated", async () => {
     Easing: { out: () => undefined, cubic: undefined },
     FadeInDown: animation,
     FadeOut: animation,
+    measure: () => null,
     ReduceMotion: {},
     useAnimatedReaction: () => undefined,
     useAnimatedRef: () => null,
@@ -144,6 +145,7 @@ vi.mock("react-native-reanimated", async () => {
     useDerivedValue: () => useShared(0),
     useReducedMotion: () => false,
     useSharedValue: useShared,
+    withTiming: (value: unknown) => value,
   };
 });
 vi.mock("react-native-keyboard-controller", () => ({
