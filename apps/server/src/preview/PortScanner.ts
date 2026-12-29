@@ -796,7 +796,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
         unmarked.map(([pid]) => pid),
       );
       for (const [pid, row] of unmarked) {
-        const raw = processArguments.get(pid);
+        const raw = processArguments.get(pid)?.text;
         if (raw === undefined) continue;
         rows.set(pid, {
           ...row,
