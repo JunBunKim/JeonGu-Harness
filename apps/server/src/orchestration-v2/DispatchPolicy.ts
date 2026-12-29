@@ -271,7 +271,8 @@ const makeReader = Effect.fn("DispatchPolicyReader.make")(function* (policyPath:
   const fileSystem = yield* FileSystem.FileSystem;
   const sql = yield* SqlClient.SqlClient;
   const lock = yield* Semaphore.make(1);
-  let cached: { readonly version: string; readonly policy: DispatchPolicyState } | undefined;
+  let cached: { readonly text: string; readonly policy: DispatchPolicyState } | undefined;
+  // A file was seen that SQLite has not latched yet.
   let pendingObservedFile = false;
   let lastWarning: string | undefined;
 
@@ -288,36 +289,23 @@ const makeReader = Effect.fn("DispatchPolicyReader.make")(function* (policyPath:
     if (warning !== undefined) yield* Effect.logWarning(warning);
   });
 
-  /** The file's version, or undefined when there is none. Seeing it owes SQLite a latch. */
-  const observe = () =>
-    fileSystem.stat(policyPath).pipe(
-      Effect.map((info) => {
-        pendingObservedFile = true;
-        return `${Option.getOrUndefined(info.mtime)?.getTime()}:${info.size}`;
-      }),
-      Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
-    );
-
   // Read every time, because a reset runs in another process.
   const confirmLatch = Effect.fnUntraced(function* () {
-    let [row] = yield* sql<{ readonly latchedAt: string }>`
-      SELECT latched_at AS "latchedAt" FROM jeongu_dispatch_policy_state WHERE id = 1
-    `.pipe(
+    const rows = yield* sql`SELECT id FROM jeongu_dispatch_policy_state WHERE id = 1`.pipe(
       sql.withTransaction,
       Effect.provideService(SqlClient.BeginTransaction, "BEGIN"),
       NodeSqliteClient.readOnly,
     );
-    if (row === undefined) {
+    if (rows.length === 0) {
       cached = undefined;
-      if (!pendingObservedFile) return undefined;
-      [row] = yield* sql<{ readonly latchedAt: string }>`
+      if (!pendingObservedFile) return false;
+      yield* sql`
         INSERT INTO jeongu_dispatch_policy_state (id, latched_at)
-        VALUES (1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-        ON CONFLICT (id) DO UPDATE SET latched_at = latched_at RETURNING latched_at AS "latchedAt"
+        VALUES (1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ON CONFLICT (id) DO NOTHING
       `.pipe(sql.withTransaction);
     }
     pendingObservedFile = false;
-    return row?.latchedAt;
+    return true;
   });
 
   const load = Effect.fn("DispatchPolicyReader.load")(function* (text: string) {
@@ -331,24 +319,26 @@ const makeReader = Effect.fn("DispatchPolicyReader.make")(function* (policyPath:
   });
 
   const readState = Effect.fn("DispatchPolicyReader.read")(function* () {
-    const stat = yield* Effect.result(observe());
-    // The file was not seen, so this must not latch a fresh install.
-    if (Result.isFailure(stat)) return refused("Invalid", stat.failure.message);
-    const latch = yield* Effect.result(confirmLatch());
-    if (Result.isFailure(latch)) return refused("Unconfirmed", latch.failure.message);
-    if (stat.success === undefined) {
-      cached = undefined;
-      return latch.success === undefined
-        ? { kind: "Unconfigured" as const }
-        : { kind: "MissingAfterConfigured" as const, path: policyPath };
+    const file = yield* fileSystem.readFileString(policyPath).pipe(
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
+      Effect.result,
+    );
+    const text = Result.getOrUndefined(file);
+    if (text === undefined) cached = undefined;
+    else pendingObservedFile = true;
+    // Nothing was read, so this must not latch a fresh install.
+    if (Result.isFailure(file)) return refused("Invalid", file.failure.message);
+    const latched = yield* Effect.result(confirmLatch());
+    if (Result.isFailure(latched)) return refused("Unconfirmed", latched.failure.message);
+    if (text === undefined) {
+      return latched.success
+        ? { kind: "MissingAfterConfigured" as const, path: policyPath }
+        : { kind: "Unconfigured" as const };
     }
-    const version = `${latch.success}:${stat.success}`;
-    if (cached?.version === version) return cached.policy;
-    const text = yield* fileSystem.readFileString(policyPath).pipe(Effect.result);
-    // Not cached, so the next request reads the file again.
-    if (Result.isFailure(text)) return refused("Invalid", text.failure.message);
-    const policy = yield* load(text.success);
-    cached = { version, policy };
+    // Compared by content: an edit can keep the file's size and time.
+    if (cached?.text === text) return cached.policy;
+    const policy = yield* load(text);
+    cached = { text, policy };
     return policy;
   }, lock.withPermits(1));
 
@@ -356,7 +346,13 @@ const makeReader = Effect.fn("DispatchPolicyReader.make")(function* (policyPath:
   const read = Effect.serviceOption(sql.transactionService).pipe(
     Effect.flatMap((outer) =>
       Option.isSome(outer)
-        ? Effect.as(Effect.ignore(observe()), refused("Unconfirmed", "inside a transaction"))
+        ? fileSystem.exists(policyPath).pipe(
+            Effect.map((exists) => {
+              pendingObservedFile ||= exists;
+            }),
+            Effect.ignore,
+            Effect.as(refused("Unconfirmed", "inside a transaction")),
+          )
         : readState(),
     ),
     Effect.tap(warnOnce),

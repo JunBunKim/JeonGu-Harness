@@ -2258,6 +2258,30 @@ it.effect(
       ]);
       expect(genuineWorkflow.launched[0]?.workflowRun).toEqual(workflowRun);
 
+      // ...but not once this host has lost its own policy.
+      const lostPath = path.join(dir, "policy-lost.json");
+      yield* writeUnit2Policy(lostPath);
+      const launchedAfterLoss: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const receiver = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched: launchedAfterLoss,
+        policyPath: lostPath,
+        providers: makePolicyProviders(),
+        linked: true,
+      });
+      yield* fileSystem.remove(lostPath);
+      const refusedStep = yield* receiver.call("t3_thread_launch", {
+        title: "Step after loss",
+        projectId: receiver.projectId,
+        workflowRun,
+        modelSelection: { instanceId: codex, model: "gpt-6.2-sol" },
+      });
+      expect(refusedStep.at(-1)?.result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("fail-closed"),
+      });
+      expect(launchedAfterLoss).toHaveLength(0);
+
       // 7. A fresh install launches without a policy; an invalid one fails closed with one warning.
       for (const mode of ["missing", "invalid"] as const) {
         const altPath = path.join(dir, `policy-${mode}.json`);

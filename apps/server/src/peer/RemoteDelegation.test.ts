@@ -1800,7 +1800,7 @@ const linkedLaptop = Effect.fnUntraced(function* (options: {
       }),
     );
   });
-  return { thread, a, delegate, writePolicy, writeBoxPolicy, enableRouting };
+  return { thread, a, delegate, policyPath, writePolicy, writeBoxPolicy, enableRouting };
 });
 
 const count = (names: ReadonlyArray<string>, name: string) =>
@@ -2710,6 +2710,43 @@ it.effect("a linked retry after a policy edit forwards its launch, which the box
       expect(count(forwarded, "t3_thread_launch")).toBe(2);
       expect(new Set(yield* Ref.get(thread.launches)).size).toBe(1);
       expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(1);
+    }),
+  ),
+);
+
+it.effect("a linked retry replays only in the environment that took the task", () =>
+  recordingForwarded(() =>
+    Effect.gen(function* () {
+      const { a, delegate, policyPath } = yield* linkedLaptop({ policy: true });
+      const desk = descriptorOf("environment-desk", "Desk", { runScopedThreadWait: true });
+      const deskThread = yield* makeBoxThread;
+      yield* Ref.set(deskThread.providers, [boxCodex]);
+      const deskServer = yield* Layer.build(Layer.fresh(NodeHttpServer.layerTest));
+      const served = yield* servePeer(desk, boxToolkitLayer(deskThread)).pipe(
+        Effect.provide(deskServer),
+      );
+      yield* linkTo(a.links, served, "full-access");
+      yield* Ref.set(served.bearers, []);
+
+      const sol = { providerInstanceId: instanceId, model: solModel };
+      const first = yield* delegate(sol, "once");
+      expect(first.isError, first.text).toBe(false);
+      const reuseAtDesk = Effect.gen(function* () {
+        const reused = yield* delegate({ ...sol, environmentId: desk.environmentId }, "once");
+        expect(reused.failure, reused.text).toMatchObject({
+          code: "invalid_request",
+          message: expect.stringContaining("clientRequestId"),
+        });
+        expect(yield* Ref.get(served.bearers)).toEqual([]);
+      });
+      yield* reuseAtDesk;
+      yield* (yield* FileSystem.FileSystem).remove(policyPath);
+      yield* reuseAtDesk;
+
+      const retried = yield* delegate(sol, "once");
+      expect(retried.isError, retried.text).toBe(false);
+      expect(retried.reply?.taskId).toBe(first.reply?.taskId);
+      expect((yield* delegate(sol, "new")).failure?.message).toContain("fail-closed");
     }),
   ),
 );

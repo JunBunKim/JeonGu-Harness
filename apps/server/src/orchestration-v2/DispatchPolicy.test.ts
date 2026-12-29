@@ -1165,13 +1165,8 @@ describe("DispatchPolicy", () => {
       yield* makePolicyWriter(policyPath)();
 
       let failuresLeft = 3; // One for the startup read.
-      let stats = 0;
       const flakyFileSystem = FileSystem.FileSystem.of({
         ...fileSystem,
-        stat: (target) => {
-          stats += 1;
-          return fileSystem.stat(target);
-        },
         readFileString: (target, encoding) => {
           if (failuresLeft === 0) return fileSystem.readFileString(target, encoding);
           failuresLeft -= 1;
@@ -1196,7 +1191,6 @@ describe("DispatchPolicy", () => {
         assert.strictEqual(warnings.length, 1);
         const policy = yield* reader.read;
         assert.strictEqual(policy.kind === "Loaded" ? policy.policy.models.size : 0, 6);
-        assert.strictEqual(stats, 4);
         assert.strictEqual(yield* reader.read, policy);
         assert.strictEqual(warnings.length, 1);
       }).pipe(
@@ -1222,12 +1216,14 @@ describe("DispatchPolicy", () => {
       const policyPath = `${directory}/orchestration-policy.json`;
       const filename = `${directory}/statev2.sqlite`;
       const writePolicy = makePolicyWriter(policyPath);
-      const busy = { _tag: "Busy", module: "FileSystem", method: "stat" } as const;
-      let statFails = true;
-      const layerFlakyStat = Layer.succeed(FileSystem.FileSystem, {
+      const busy = { _tag: "Busy", module: "FileSystem", method: "readFile" } as const;
+      let readFails = true;
+      const layerFlakyRead = Layer.succeed(FileSystem.FileSystem, {
         ...fileSystem,
-        stat: (target) =>
-          statFails ? Effect.fail(PlatformError.systemError(busy)) : fileSystem.stat(target),
+        readFileString: (target) =>
+          readFails
+            ? Effect.fail(PlatformError.systemError(busy))
+            : fileSystem.readFileString(target),
       });
       const serverRun = <E, R>(use: (kind: Effect.Effect<string>) => Effect.Effect<void, E, R>) =>
         Effect.flatMap(DispatchPolicyReader, (reader) =>
@@ -1235,7 +1231,7 @@ describe("DispatchPolicy", () => {
         ).pipe(
           Effect.provide(
             Layer.provide(layerFromPath(policyPath), [
-              layerFlakyStat,
+              layerFlakyRead,
               SqlitePersistence.layerFromPath(filename),
             ]),
           ),
@@ -1246,10 +1242,18 @@ describe("DispatchPolicy", () => {
         (sql) => sql`DELETE FROM jeongu_dispatch_policy_state`,
       ).pipe(Effect.provide(NodeSqliteClient.layer({ filename })));
 
+      /** Corrupts the file but keeps its size and time, as a coarse clock can. */
+      const corrupt = Effect.gen(function* () {
+        const { size, mtime } = yield* fileSystem.stat(policyPath);
+        const time = Option.getOrThrow(mtime);
+        yield* fileSystem.writeFileString(policyPath, "x".repeat(Number(size)));
+        yield* fileSystem.utimes(policyPath, time, time);
+      });
+
       yield* serverRun(
         Effect.fnUntraced(function* (kind) {
           assert.strictEqual(yield* kind, "Invalid");
-          statFails = false;
+          readFails = false;
           assert.strictEqual(yield* kind, "Unconfigured");
         }),
       );
@@ -1264,12 +1268,12 @@ describe("DispatchPolicy", () => {
           assert.strictEqual(yield* kind, "Unconfigured");
           yield* writePolicy();
           assert.strictEqual(yield* kind, "Loaded");
-          // A reset no read saw, then a corrupt file with the same size and time as the good one.
-          const { size, mtime } = yield* fileSystem.stat(policyPath);
-          const time = Option.getOrThrow(mtime);
-          yield* reset;
-          yield* fileSystem.writeFileString(policyPath, "x".repeat(Number(size)));
-          yield* fileSystem.utimes(policyPath, time, time);
+          yield* corrupt;
+          assert.strictEqual(yield* kind, "Invalid");
+          yield* writePolicy();
+          assert.strictEqual(yield* kind, "Loaded");
+          yield* reset; // No read sees this one.
+          yield* corrupt;
           assert.strictEqual(yield* kind, "Invalid");
           yield* fileSystem.remove(policyPath);
           assert.strictEqual(yield* kind, "MissingAfterConfigured");

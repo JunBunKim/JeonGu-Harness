@@ -39,6 +39,7 @@ import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { withLegacyUltracodeEffort } from "@t3tools/shared/model";
@@ -353,8 +354,24 @@ const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => undefined),
       );
       const there = link?.label ?? target.environmentId;
-      // A retry of an accepted task replays it as recorded, whatever the policy says now.
+      // A retry of an accepted task replays it as recorded, whatever the policy says now, but only
+      // where it was sent: the same key anywhere else would start new work unchecked.
       const replaying = yield* threads.hasReceipt(commandId);
+      if (replaying) {
+        const taskId = IdAllocator.derive.delegatedTaskNode({ commandId });
+        const { task: recordedTask } = yield* readTask(scope.thread.threadId, taskId).pipe(
+          Effect.mapError(
+            (error) =>
+              new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
+          ),
+        );
+        if (recordedTask?.remoteChild?.environmentId !== target.environmentId) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `This clientRequestId was already used, and not for a task in ${there}. Retry in the environment it was first sent to, or pass a new clientRequestId.`,
+          });
+        }
+      }
       const policy = replaying
         ? undefined
         : yield* resolveDispatchPolicy(dispatchPolicyReader).pipe(
