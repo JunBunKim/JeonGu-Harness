@@ -155,27 +155,15 @@ vi.mock("react-native-keyboard-controller", () => ({
 vi.mock("react-native-worklets", () => ({ scheduleOnUI: () => undefined }));
 vi.mock("expo-haptics", () => ({}));
 vi.mock("@legendapp/list/keyboard", () => ({ useKeyboardScrollToEnd: () => ({}) }));
-vi.mock("../../native/NativeLayoutObserver", () => harness.empty("NativeLayoutObserver"));
-vi.mock("../../native/NativeWorkspaceColumns", () => ({
-  useNativeWorkspaceColumnsSupported: () => false,
-}));
-vi.mock("../../native/native-layout-metrics", () => ({
-  useDeviceType: () => "phone",
-  useNativeColumnLayoutMetrics: () => null,
-}));
 vi.mock("../../components/ComposerSurface", () => ({ useComposerBottomInset: () => 0 }));
 vi.mock("../../components/RenderErrorBoundary", () => ({
   RenderErrorBoundary: harness.passThrough,
 }));
-vi.mock("../../components/ui/ScreenContent", () => ({ ScreenContent: harness.passThrough }));
 vi.mock("../../components/ui/useBarInset", () => ({ useBarOverlap: () => 0 }));
 vi.mock("../../connection/catalog", () => ({ environmentCatalog: {} }));
 vi.mock("../../lib/appState", () => ({ useAppActive: () => true }));
-vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: {} }));
 vi.mock("../../state/device", () => ({ useThreadDevicePreviewCount: () => 0 }));
 vi.mock("../../state/edit-pending-thread-message", () => ({}));
-vi.mock("../../state/acknowledged-thread-messages", () => ({}));
-vi.mock("../../state/pending-thread-creation", () => ({}));
 vi.mock("../../state/orchestration", async () => {
   const { Atom } = await import("effect/reactivity");
   const denied = Atom.make(false);
@@ -193,18 +181,12 @@ vi.mock("../../state/preview", async () => {
     useThreadServerBrowserTabCount: () => 0,
   };
 });
-vi.mock("../../state/queued-run-edit", () => ({}));
 vi.mock("../../state/server", async () => {
   const { Atom } = await import("effect/reactivity");
   const mentions = Atom.make([]);
   return { serverEnvironment: { skillMentionsAtom: () => mentions } };
 });
 vi.mock("../../state/session", () => ({ useEnvironmentScopeDenied: () => false }));
-vi.mock("../../state/thread-composer-error", async () => {
-  const { Atom } = await import("effect/reactivity");
-  return { threadComposerErrorsAtom: Atom.make({}) };
-});
-vi.mock("../../state/threadOpens", () => ({ threadOpens: {} }));
 vi.mock("@t3tools/client-runtime/state/thread-visits", async () => {
   const { Atom } = await import("effect/reactivity");
   const visit = Atom.make(null);
@@ -219,22 +201,12 @@ vi.mock("../../state/threads", async () => {
     threadEnvironment: {},
   };
 });
-vi.mock("../../state/use-composer-drafts", () => ({}));
 vi.mock("../../state/use-thread-detail", () => ({ useQuietVisibleTurnItemsValue: () => false }));
 vi.mock("../app-store/reviewPrompt", () => ({ reviewPrompt: {} }));
 vi.mock("../browser/ThreadBrowserFloat", () => harness.empty("ThreadBrowserFloat"));
-vi.mock("../layout/workspace/WorkspaceTabsContext", () => harness.empty("useWorkspaceTabs"));
 vi.mock("../layout/workspace/useSystemWorkspaceTabBar", () =>
   harness.empty("useSidebarWorkspaceTabs"),
 );
-vi.mock("../layout/workspace-content-width", async () => {
-  const { createContext } = await import("react");
-  return {
-    WorkspaceSettledContentWidthContext: createContext(null),
-    useWorkspaceContentWidth: () => null,
-    useWorkspaceSettledContentWidth: () => null,
-  };
-});
 vi.mock("../read-aloud/ReadAloudBar", () => harness.empty("ReadAloudBar"));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ themeAppearance: "light", themeVariables: {} }),
@@ -243,7 +215,6 @@ vi.mock("../voice-input/VoiceInputProvider", () => ({ useGlobalVoiceInput: () =>
 vi.mock("./ChildThreadApprovals", () => harness.empty("ChildThreadApprovals"));
 vi.mock("./ComposerErrorNotice", () => harness.empty("ComposerErrorNotice"));
 vi.mock("./ComposerFeedback", () => harness.empty("ComposerFeedback"));
-vi.mock("./ComposerPopoverHost", () => ({ ComposerPopoverHost: harness.passThrough }));
 vi.mock("./ComposerQueuedEdit", () => harness.empty("ComposerQueuedEditBanner"));
 vi.mock("./ComposerUsageLimits", () => harness.empty("ComposerUsageLimits"));
 vi.mock("./FreshSessionNotice", () => harness.empty("FreshSessionNotice"));
@@ -270,26 +241,20 @@ vi.mock("./ThreadQueueControl", () => ({ useThreadQueuedCount: () => 0 }));
 vi.mock("./ThreadSideChatsRow", () => harness.empty("ThreadSideChatsRow"));
 vi.mock("./ThreadWorkspaceSheet", () => harness.empty("MissingWorkspaceCard"));
 vi.mock("./UsageLimitRecoveryCard", () => harness.empty("UsageLimitRecoveryCard"));
-vi.mock("./WorkspaceMutationIdProvider", () => ({
-  WorkspaceMutationIdProvider: harness.passThrough,
-}));
 vi.mock("./floating-working-control", () => ({
   ...harness.empty("FloatingWorkingControl"),
   FLOATING_WORKING_CONTROL_COVERAGE: 0,
 }));
 vi.mock("./thread-context-divider", () => harness.empty("ThreadStatusLine"));
 vi.mock("./thread-inspector-navigation", () => harness.empty("useOpenThreadInspector"));
-vi.mock("./threadForkNavigation", () => ({}));
-vi.mock("./threadStreamHaptics", async () => {
-  const { Atom } = await import("effect/reactivity");
-  const haptics = Atom.make(null);
-  return { threadStreamHaptics: () => haptics };
-});
 vi.mock("./useForkFromRun", () => ({ useForkFromRun: () => ({ busy: false }) }));
 vi.mock("./useOpenLinkedThread", () => harness.empty("useOpenLinkedThread"));
 
+import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ServerConfig } from "@t3tools/contracts/server";
+import * as Schema from "effect/Schema";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { NewTaskDraftRouteScreen } from "./NewTaskDraftRouteScreen";
@@ -303,6 +268,50 @@ const connected: Snapshot["catalog"] = {
   hasConnectingEnvironment: false,
   connectionError: null,
 };
+
+const decodeServerConfig = Schema.decodeSync(ServerConfig);
+const serverConfig = (untrustedMode?: ServerConfig["untrustedMode"]) =>
+  decodeServerConfig({
+    environment: {
+      environmentId: "env-1",
+      label: "Desk",
+      platform: { os: "linux", arch: "x64" },
+      serverVersion: "1.0.0",
+      capabilities: { repositoryIdentity: true },
+    },
+    auth: {
+      policy: "loopback-browser",
+      bootstrapMethods: [],
+      sessionMethods: ["browser-session-cookie"],
+      sessionCookieName: "t3_session",
+    },
+    cwd: "/audited/acme-site",
+    keybindingsConfigPath: "/tmp/keybindings.json",
+    keybindings: [],
+    issues: [],
+    providers: [
+      {
+        instanceId: "codex",
+        driver: "codex",
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: null }],
+      },
+    ],
+    availableEditors: [],
+    observability: {
+      logsDirectoryPath: "/tmp/logs",
+      localTracingEnabled: false,
+      otlpTracesEnabled: false,
+      otlpMetricsEnabled: false,
+    },
+    settings: {},
+    ...(untrustedMode ? { untrustedMode } : {}),
+  });
 
 it("hands the draft screen the same project ref across re-renders", async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -357,7 +366,6 @@ it("a chat shows its untrusted session without a header, opens its limits, and i
     selectedThreadDetailRef: null,
     selectedThreadFeed: [],
     contentPresentation: { kind: "ready" },
-    connectionStateLabel: "connected",
     connectionError: null,
     feedbackSubmissions: [],
     activePendingApproval: null,
@@ -367,38 +375,48 @@ it("a chat shows its untrusted session without a header, opens its limits, and i
     queuedRunEdit: null,
     composerDraftKey: null,
     queuedMessages: [],
-    serverConfig: null,
   } as unknown as ThreadDetailScreenProps;
   const container = document.createElement("div");
   const root = createRoot(container);
   using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
-  const show = (phase: string, serverConfig: object) => {
-    harness.presentation = Atom.make({ connection: { phase }, serverConfig });
+  // The screen's props and the environment's presentation describe the same server, as in the app.
+  const show = (
+    phase: EnvironmentConnectionPhase,
+    untrustedMode?: ServerConfig["untrustedMode"],
+  ) => {
+    const config = serverConfig(untrustedMode);
+    harness.presentation = Atom.make({ connection: { phase }, serverConfig: config });
     act(() =>
       root.render(
-        <ThreadScreenHost key={`${phase}:${JSON.stringify(serverConfig)}`}>
-          <ThreadScreenBinding {...props} header={null} />
+        <ThreadScreenHost key={`${phase}:${untrustedMode !== undefined}`}>
+          <ThreadScreenBinding
+            {...props}
+            connectionStateLabel={phase}
+            serverConfig={config}
+            header={null}
+          />
         </ThreadScreenHost>,
       ),
     );
     // The chat can be written to, so what it shows is what someone sends with.
     expect(container.querySelector("textarea")).not.toBeNull();
+    return container.querySelector<HTMLButtonElement>('button[aria-label="Untrusted session"]');
   };
-  const untrustedMode = { repositoryPath: "/audited/acme-site", worktreeSubmodulesLocked: "none" };
+  const untrustedMode = {
+    repositoryPath: "/audited/acme-site",
+    worktreeSubmodulesLocked: "none",
+  } as const;
 
-  show("connected", { untrustedMode });
-  expect(container.textContent).toBe("Untrusted");
-  const pill = container.querySelector("button")!;
-  expect(pill.ariaLabel).toBe("Untrusted session");
-  act(() => pill.click());
+  const warning = show("connected", untrustedMode);
+  expect(warning, "the chat shows its untrusted warning").not.toBeNull();
+  expect(warning!.textContent).toContain("Untrusted");
+  act(() => warning!.click());
   const [title, message] = vi.mocked(Dialog.alert).mock.lastCall!;
   expect(title).toBe("Untrusted session");
   expect(message).toContain("accepts connections only from the computer it runs on");
   expect(message).toContain("/audited/acme-site");
   expect(message).toContain("Locked off (none)");
 
-  show("connected", {});
-  expect(container.textContent).toBe("");
-  show("offline", { untrustedMode });
-  expect(container.textContent).toBe("");
+  expect(show("connected")).toBeNull();
+  expect(show("offline", untrustedMode)).toBeNull();
 });
