@@ -143,8 +143,8 @@ export interface Step<R> {
   readonly weight?: number;
   // Vitest runs started together race to rebuild node_modules/.vitest-cache (ENOTEMPTY).
   readonly serial?: boolean;
-  // Printed when the step is killed, since its own output is lost.
-  readonly timeoutOutput?: string;
+  // Printed when the step does not pass and prints no test report of its own.
+  readonly missingReport?: string;
 }
 
 // Interrupting a step at its timeout closes the scopes of the processes it
@@ -179,7 +179,13 @@ export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
             : `${seconds.toFixed(1)}s`;
         if (!options.compact || outcome !== "pass") {
           yield* Console.log(`\n> vp ${step.name}  ${outcome}  ${time}`);
-          const output = (Option.getOrUndefined(result)?.output ?? step.timeoutOutput)?.trimEnd();
+          let output = Option.getOrUndefined(result)?.output.trimEnd() ?? "";
+          if (
+            outcome !== "pass" &&
+            step.missingReport &&
+            !output.split(/\r?\n/).includes(testReportHeader)
+          )
+            output += `\n${step.missingReport}`;
           if (output) {
             yield* Console.log(options.compact ? compactStepOutput(output) : output);
           }
@@ -905,7 +911,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
               ...serverTests,
             ]),
             serial: true,
-            timeoutOutput: testReport([], serverTests),
+            missingReport: testReport([], serverTests),
           },
         ]
       : []),

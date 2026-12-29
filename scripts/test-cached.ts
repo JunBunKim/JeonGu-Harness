@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeReadline from "node:readline";
 import * as NodeUtil from "node:util";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -84,14 +85,31 @@ if (files.length === 0 || unmatched.length > 0) {
   console.error(`No test files matched ${unmatched.join(", ")}`.trimEnd());
   process.exit(values.shard ? 0 : 1);
 }
+const failed: Array<string> = [];
+let pending = files;
+// Also covers a refused start and the low-memory watchdog's process.exit(). check:changed prints a
+// step's stderr after its stdout, so only stderr puts this last there.
+process.once("exit", () => {
+  if (failed.length + pending.length > 0) NodeFS.writeSync(2, `\n${testReport(failed, pending)}\n`);
+});
+// Node prints an uncaught error after the exit handlers, which would put it below the report.
+process.once("uncaughtException", (error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
 // The cached tasks start in their package folders, where the test config does not queue them itself.
 const budget = await enterWorkload("test");
 budget?.begin("vitest", files);
 console.log(
   `Cached tests: ${files.length} files, ${groupSize} per task, concurrency ${concurrency}`,
 );
-// One at a time, vp kills no running task, so its output is not needed to tell failures apart.
-async function runTasks(args: Array<string>, env: NodeJS.ProcessEnv) {
+const taskLabel = /^(?:\u001b\[\d+m)*\[\S+#(test-cache[:\w]*)\](?:\u001b\[\d+m)* /;
+const failedPath = /^ FAIL .*?(\S+\.(?:test|spec|story)\.[cm]?[jt]sx?)(?:\s|$)/;
+async function runTasks(env: NodeJS.ProcessEnv, taskFiles: Map<string, Array<string>>) {
+  const log = concurrency === 1 ? "interleaved" : "labeled";
+  const args = [vp, "run", "--concurrency-limit", String(concurrency), "--log", log, "test-cache"];
+  const printedFailed = new Set<string>();
+  // One at a time, vp kills no running task, so its output is not needed to tell failures apart.
   if (concurrency === 1) {
     const result = NodeChildProcess.spawnSync(process.execPath, args, {
       cwd: root,
@@ -99,23 +117,24 @@ async function runTasks(args: Array<string>, env: NodeJS.ProcessEnv) {
       stdio: "inherit",
     });
     if (result.error) console.error(result.error);
-    return { status: result.status, output: "" };
+    return { status: result.status, printedFailed };
   }
   const child = NodeChildProcess.spawn(process.execPath, args, {
     cwd: root,
     env,
     stdio: ["inherit", "pipe", "pipe"],
   });
-  let stdout = "";
-  let stderr = "";
-  child.stdout.setEncoding("utf8").on("data", (text: string) => {
-    process.stdout.write(text);
-    stdout += text;
-  });
-  child.stderr.setEncoding("utf8").on("data", (text: string) => {
-    process.stderr.write(text);
-    stderr += text;
-  });
+  // Drops the labels again: GitHub reads its `::error` commands only at the start of a line.
+  const relay = (input: NodeJS.ReadableStream, output: NodeJS.WritableStream) =>
+    NodeReadline.createInterface({ input, crlfDelay: Infinity }).on("line", (line) => {
+      const [label = "", task = ""] = taskLabel.exec(line) ?? [];
+      const text = line.slice(label.length);
+      const path = failedPath.exec(NodeUtil.stripVTControlCharacters(text))?.[1];
+      if (path && taskFiles.get(task)?.some((file) => file.endsWith(path))) printedFailed.add(task);
+      output.write(`${text}\n`);
+    });
+  relay(child.stdout, process.stdout);
+  relay(child.stderr, process.stderr);
   const status = await new Promise<number | null>((resolve) => {
     child.once("error", (error) => {
       console.error(error);
@@ -123,7 +142,7 @@ async function runTasks(args: Array<string>, env: NodeJS.ProcessEnv) {
     });
     child.once("close", resolve);
   });
-  return { status, output: `${stdout}\n${stderr}` };
+  return { status, printedFailed };
 }
 async function runCachedTests(requestFile: string) {
   const env = { ...process.env, T3_CACHED_TESTS_FILE: requestFile };
@@ -132,35 +151,23 @@ async function runCachedTests(requestFile: string) {
   const uncached = values.fresh ? files : values.uncached.map(repoPath);
   const started = performance.now();
   const passed: ReturnType<typeof settledTasks>["passed"] = [];
-  const failed: Array<string> = [];
   const describeFailure = (group: Array<string>) =>
     group.length === 1 ? group[0]! : `one or more of ${group.join(", ")}`;
   let taskFiles = new Map<string, Array<string>>();
-  let pending = files;
   let status = 0;
-  // An exit handler also covers the low-memory watchdog, which calls process.exit(). check:changed
-  // prints a step's stderr after its stdout, so only stderr puts this last there.
-  process.once("exit", () => {
-    if (failed.length + pending.length > 0)
-      NodeFS.writeSync(2, `\n${testReport(failed, pending)}\n`);
-  });
   // `vp run` cannot continue past a failure, so each pass runs what the one before it left.
   while (pending.length > 0) {
     const run = NodeCrypto.randomBytes(16).toString("hex");
     NodeFS.writeFileSync(requestFile, JSON.stringify({ run, files: pending, groupSize, uncached }));
-    const request = readCachedTests(requestFile);
-    ({ taskFiles } = request);
-    const result = await runTasks(
-      [vp, "run", "--concurrency-limit", String(concurrency), "test-cache"],
-      env,
-    );
+    ({ taskFiles } = readCachedTests(requestFile));
+    const result = await runTasks(env, taskFiles);
     status ||= result.status ?? 1;
     const summary = readRunSummary(cacheRoot, run);
     if (!summary) {
       console.error(`No task summary from this run in ${cacheRoot}`);
       break;
     }
-    const settled = settledTasks(summary, request, result.output);
+    const settled = settledTasks(summary, result.printedFailed);
     passed.push(...settled.passed);
     const failures = settled.failed.flatMap((task) => {
       const group = taskFiles.get(task.task_name);

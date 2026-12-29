@@ -2,7 +2,6 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import * as NodeUtil from "node:util";
 
 interface CachedTestTask {
   command: string;
@@ -23,7 +22,7 @@ interface TaskRunSummary {
     command: string;
     result: {
       CacheHit?: { source: string; saved_duration_ms: number };
-      Spawned?: { outcome: { Success?: unknown } };
+      Spawned?: { outcome: { Success?: { NotUpdated?: unknown } } };
     };
   }>;
 }
@@ -73,44 +72,20 @@ export function readRunSummary(cacheRoot: string, run: string): TaskRunSummary |
   }
 }
 
-/** The tasks that ran to a result of their own. */
-export function settledTasks(
-  { tasks }: TaskRunSummary,
-  request: ReturnType<typeof readCachedTests>,
-  output: string,
-) {
-  const printed = printedFailures(request, output);
-  const passed = tasks.filter(
-    (task) => task.result.CacheHit ?? task.result.Spawned?.outcome.Success,
-  );
+/** The tasks that need no other pass. */
+export function settledTasks({ tasks }: TaskRunSummary, printedFailed: ReadonlySet<string>) {
+  // vp may stop a task that passed before it stores the result, which the next command would repeat.
+  const passed = tasks.filter(({ result: { CacheHit, Spawned } }) => {
+    const success = Spawned?.outcome.Success;
+    return CacheHit || (success && success.NotUpdated !== "Cancelled");
+  });
   // After one task fails, vp starts no other and kills the running ones, which it records as failed
   // too. It lists tasks as they finish, so the first failure is the task's own. A later one counts
   // only if Vitest had already printed it.
   const failed = tasks
-    .filter((task) => !passed.includes(task))
-    .filter((task, index) => index === 0 || printed.has(task.task_name));
+    .filter(({ result }) => !result.CacheHit && !result.Spawned?.outcome.Success)
+    .filter((task, index) => index === 0 || printedFailed.has(task.task_name));
   return { passed, failed };
-}
-
-function printedFailures({ tasks, taskFiles }: ReturnType<typeof readCachedTests>, output: string) {
-  const owners = new Map<string, Array<string>>();
-  for (const [name, files] of taskFiles) {
-    const cwd = tasks[name]!.cwd?.replaceAll("\\", "/") ?? "";
-    for (const file of files) {
-      const path = NodePath.posix.relative(cwd, file);
-      owners.set(path, [...(owners.get(path) ?? []), name]);
-    }
-  }
-  const lines = NodeUtil.stripVTControlCharacters(output).matchAll(
-    /^\s*FAIL\s+(?:\|.*?\|\s+)?(\S.*?\.(?:test|spec|story)\.[cm]?[jt]sx?)(?=\s|$)/gm,
-  );
-  return new Set(
-    [...lines].flatMap(([, path]) => {
-      const names = owners.get(path!) ?? [];
-      // Vitest prints the path inside the package, which two packages can share.
-      return names.length === 1 ? names : [];
-    }),
-  );
 }
 
 export const testReportHeader = "Test files that did not pass:";
