@@ -36,7 +36,14 @@ it.effect("netstat keeps LAN listeners only for callers that ask for every addre
       summary(yield* WindowsTcpListeners.queryWindowsTcpListeners(runner, "netstat.exe")),
     ).toEqual(["127.0.0.1 1", "0.0.0.0 3", ":: 5"]);
 
-    const garbled = netstat("  TCP  ???:2  0.0.0.0:0  LISTENING  7\r\n", "");
+    // The preview scanner still lists the rows it can read.
+    const garbled = netstat(
+      "  TCP  ???:2  0.0.0.0:0  LISTENING  7\r\n  TCP  127.0.0.1:1  0.0.0.0:0  A L\u00c9COUTE  7\r\n",
+      "",
+    );
+    expect(
+      summary(yield* WindowsTcpListeners.queryWindowsTcpListeners(garbled, "netstat.exe")),
+    ).toEqual(["127.0.0.1 1"]);
     expect(
       yield* WindowsTcpListeners.queryAllWindowsTcpListeners(garbled, "netstat.exe"),
     ).toBeNull();

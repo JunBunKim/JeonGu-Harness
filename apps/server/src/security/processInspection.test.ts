@@ -12,7 +12,9 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as FfiRs from "ffi-rs";
 
 import * as MacProcessEnvironment from "../process/macProcessEnvironment.ts";
+import * as WindowsProcessEnvironment from "../process/windowsProcessEnvironment.ts";
 import type { ProcessEnvironmentNames } from "../process/windowsProcessEnvironment.ts";
+import * as WindowsTcpListeners from "../process/windowsTcpListeners.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProcessInspection from "./processInspection.ts";
 
@@ -160,6 +162,37 @@ describe("queryPidTcpListeners", () => {
   );
 });
 
+it.effect("refuses netstat rows it cannot read in full (strict framing)", () =>
+  Effect.gen(function* () {
+    const query = (lan: string) =>
+      ProcessInspection.queryPidTcpListeners(7).pipe(
+        Effect.provide(
+          host("win32", {
+            run: ({ args }) =>
+              args.includes("tcpv6")
+                ? ""
+                : `  Proto  Local Address  Foreign Address  State  PID\r\n  TCP  127.0.0.1:80  0.0.0.0:0  LISTENING  7\r\n${lan}`,
+          }),
+        ),
+        Effect.provideService(WindowsTcpListeners.NativeBinding, null),
+      );
+    expect(yield* query("  TCP  192.168.1.5:81  1.1.1.1:443  ESTABLISHED  7\r\n")).toEqual([
+      { address: "127.0.0.1", port: 80 },
+    ]);
+    const malformed = [
+      "TCP  192.168.1.5:81  ???  LISTENING  7",
+      "TCP  192.168.1.5:81  0.0.0.0:  LISTENING  7",
+      "TCP  192.168.1.5:81  0.0.0.0:00  LISTENING  7",
+      "TCP  192.168.1.5:81  0.0.0.0:0  LISTENING",
+      "TCP  192.168.1.5:81",
+      "TCP  ???:81  1.1.1.1:443  ESTABLISHED  7",
+    ];
+    for (const row of malformed) {
+      expect(yield* reasonOf(query(`  ${row}\r\n`)), row).toBe("listeners-unreadable");
+    }
+  }),
+);
+
 describe("scanProcessTreeForbiddenEnv", () => {
   const clean: ProcessEnvironmentNames = { status: "ok", names: new Set(["PATH"]) };
   const token: ProcessEnvironmentNames = { status: "ok", names: new Set(["Github_Token"]) };
@@ -238,6 +271,61 @@ describe("scanProcessTreeForbiddenEnv", () => {
     }),
   );
 
+  /** Serves `block` as the environment of any process, from addresses that name what they hold. */
+  const pebBinding = (block: Buffer) => {
+    const [peb, parameters, environment] = [0x1000n, 0x2000n, 0x3000n];
+    const memory = new Map<bigint, Buffer>([
+      [peb + 0x20n, Buffer.alloc(8)],
+      [parameters, Buffer.alloc(0x3f8)],
+    ]);
+    memory.get(peb + 0x20n)!.writeBigUInt64LE(parameters);
+    memory.get(parameters)!.writeBigUInt64LE(environment, 0x80);
+    memory.get(parameters)!.writeBigUInt64LE(BigInt(block.length), 0x3f0);
+    memory.set(environment, block);
+    const load = ({ funcName, paramsValue: values }: { funcName: string; paramsValue: any[] }) => {
+      if (funcName === "OpenProcess") return { value: 1n, errnoCode: 0 };
+      if (funcName === "NtQueryInformationProcess") values[2].writeBigUInt64LE(peb, 8);
+      if (funcName === "ReadProcessMemory") {
+        values[4].writeBigUInt64LE(BigInt(memory.get(values[1])!.copy(values[2])));
+        return 1;
+      }
+      return 0;
+    };
+    return { ...FfiRs, load: load as unknown as typeof FfiRs.load };
+  };
+
+  it.effect("refuses a Windows environment block without its ending (strict framing)", () =>
+    Effect.gen(function* () {
+      const scanBlock = (block: Buffer) =>
+        reasonOf(
+          ProcessInspection.scanProcessTreeForbiddenEnv({
+            rootPid: 1,
+            reader: {
+              readParents: Effect.succeed(new Map([[1, { parentPid: 0, identity: "100" }]])),
+              readNames: WindowsProcessEnvironment.readWindowsProcessEnvironmentNames,
+            },
+          }),
+        ).pipe(
+          Effect.provide(host("win32")),
+          Effect.provideService(HostProcess.Architecture, "x64"),
+          Effect.provideService(WindowsProcessEnvironment.NativeBinding, pebBinding(block)),
+        );
+      const utf16 = (text: string) => Buffer.from(text, "utf16le");
+      expect(yield* scanBlock(utf16("=C:=C:\\\0PATH=C:\\\0\0"))).toBe("passed");
+      expect(yield* scanBlock(utf16("A=1\0gh_token=\0\0"))).toBe("forbidden-variable");
+      const malformed = {
+        "cut inside a name": utf16("A=1\0GITHUB_TO"),
+        "name without a value": utf16("A=1\0GITHUB_TO\0\0"),
+        "single terminator": utf16("A=1\0B=2\0"),
+        "odd byte count": Buffer.concat([utf16("A=1\0B=2\0\0"), Buffer.alloc(1)]),
+        empty: utf16("\0\0"),
+      };
+      for (const [name, block] of Object.entries(malformed)) {
+        expect(yield* scanBlock(block), name).toBe("environment-unreadable");
+      }
+    }),
+  );
+
   const scanMac = (options: {
     readonly kernel?: string;
     readonly ps?: readonly [string, string];
@@ -305,6 +393,34 @@ describe("scanProcessTreeForbiddenEnv", () => {
       );
       expect(yield* scanMac({ ps: ["t3", "t3x PATH=/bin"] })).toBe("environment-unreadable");
       expect(yield* scanMac({ ps: ["t3 one", "t3 two PATH=/bin"] })).toBe("environment-unreadable");
+    }),
+  );
+
+  it.effect("never takes macOS kernel strings for an environment (strict framing)", () =>
+    Effect.gen(function* () {
+      const start = "\x03\0\0\0/usr/local/bin/node\0\0";
+      // The kernel's own strings follow the environment, and libc blanks some of their values.
+      const apple = "\0pfz=0x1\0ptr_munge=\0\0\0main_stack=0x2\0executable_path=/bin/node\0";
+      const filled = "a title as long as the arguments\0";
+      const empty = ["node\0app.js\0--dev\0", "t3\0\0\0\0\0\0", filled];
+      for (const argv of empty) {
+        expect(yield* scanMac({ kernel: start + argv + apple }), JSON.stringify(argv)).toBe(
+          "environment-unreadable",
+        );
+        const variables = "HOME=/\0PATH=/bin\0LANG=C\0";
+        expect(
+          yield* scanMac({ kernel: start + argv + variables + apple }),
+          JSON.stringify(argv),
+        ).toBe("passed");
+        expect(
+          yield* scanMac({ kernel: `${start}${argv}GH_TOKEN=x\0${variables}${apple}` }),
+          JSON.stringify(argv),
+        ).toBe("forbidden-variable");
+      }
+      expect(yield* scanMac({ kernel: `${start}${empty[0]}MODE=dev\0${apple}` })).toBe("passed");
+      expect(yield* scanMac({ kernel: `${start}${empty[0]}MODE=dev\0PATH=/b` })).toBe(
+        "environment-unreadable",
+      );
     }),
   );
 });

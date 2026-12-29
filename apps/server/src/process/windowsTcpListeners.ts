@@ -122,14 +122,13 @@ const readNativeWindowsTcpListeners = (
   }
 };
 
-/** Null for a listening row whose endpoint cannot be read; undefined for every other row. */
-const parseWindowsTcpListenerLine = (line: string): WindowsTcpListener | null | undefined => {
+const parseWindowsTcpListenerLine = (line: string): WindowsTcpListener | null => {
   // Foreign port `:0` identifies a listening TCP socket regardless of Windows locale.
   const fields = line.trim().split(/\s+/);
-  if (fields.length < 4 || fields[0]?.toUpperCase() !== "TCP") return undefined;
+  if (fields.length < 4 || fields[0]?.toUpperCase() !== "TCP") return null;
   const localEndpoint = fields[1] ?? "";
   const foreignEndpoint = fields[2] ?? "";
-  if (!foreignEndpoint.endsWith(":0")) return undefined;
+  if (!foreignEndpoint.endsWith(":0")) return null;
   const lastColon = localEndpoint.lastIndexOf(":");
   const address = normalizeIpAddress(localEndpoint.slice(0, Math.max(lastColon, 0)));
   if (address === null) return null;
@@ -139,22 +138,46 @@ const parseWindowsTcpListenerLine = (line: string): WindowsTcpListener | null | 
   return { address, port, pid: Number.isInteger(pid) && pid > 0 ? pid : null };
 };
 
+/** Whether a line has no TCP row, or one whose every column reads as `netstat -ano` writes it. */
+const isWholeNetstatLine = (line: string): boolean => {
+  const [protocol, local = "", foreign = "", ...rest] = line.trim().split(/\s+/);
+  if (protocol?.toUpperCase() !== "TCP") return true;
+  const isEndpoint = (endpoint: string, isForeign: boolean) => {
+    const [, host = "", port = ""] = /^(.+):(0|[1-9]\d{0,4})$/.exec(endpoint) ?? [];
+    return (
+      port !== "" &&
+      Number(port) < 65536 &&
+      (isForeign || port !== "0") &&
+      ((isForeign && host === "*") || normalizeIpAddress(host) !== null)
+    );
+  };
+  return (
+    isEndpoint(local, false) &&
+    isEndpoint(foreign, true) &&
+    rest.length === 2 &&
+    /^\d+$/.test(rest[1]!)
+  );
+};
+
 const exitedWithError = (result: ProcessRunner.ProcessRunOutput): boolean =>
   result.code !== null && result.code !== 0;
 
-/** Listening rows on every address, null for one netstat printed but this could not read. */
-const readTcpListenerRows = Effect.fn("windowsTcpListeners.readRows")(function* (
+interface TcpListenerRead {
+  readonly listeners: ReadonlyArray<WindowsTcpListener>;
+  /** False when netstat printed a TCP row that could not be read in full. */
+  readonly complete: boolean;
+}
+
+/** Listeners on every address. Resolves to `null` when native FFI and netstat both fail. */
+const readTcpListeners = Effect.fn("windowsTcpListeners.read")(function* (
   processRunner: ProcessRunner.ProcessRunner["Service"],
   netstatCommand: string,
-): Effect.fn.Return<
-  ReadonlyArray<WindowsTcpListener | null> | null,
-  ProcessRunner.ProcessRunError
-> {
+): Effect.fn.Return<TcpListenerRead | null, ProcessRunner.ProcessRunError> {
   if ((yield* HostProcess.Platform) === "win32") {
     const binding = yield* NativeBinding;
     if (binding !== null) {
       const native = yield* Effect.sync(() => readNativeWindowsTcpListeners(binding));
-      if (native !== null) return native;
+      if (native !== null) return { listeners: native, complete: true };
     }
   }
   const runNetstat = (protocol: "tcp" | "tcpv6") =>
@@ -170,10 +193,11 @@ const readTcpListenerRows = Effect.fn("windowsTcpListeners.readRows")(function* 
   // One failed query leaves a partial snapshot that could hide another process sharing a
   // port across IPv4/IPv6.
   if (exitedWithError(tcp4) || exitedWithError(tcp6)) return null;
-  return `${tcp4.stdout}\n${tcp6.stdout}`
-    .split(/\r?\n/g)
-    .map(parseWindowsTcpListenerLine)
-    .filter((row) => row !== undefined);
+  const lines = `${tcp4.stdout}\n${tcp6.stdout}`.split(/\r?\n/g);
+  return {
+    listeners: lines.map(parseWindowsTcpListenerLine).filter((listener) => listener !== null),
+    complete: lines.every(isWholeNetstatLine),
+  };
 });
 
 /** Loopback and wildcard listeners. Resolves to `null` when native FFI and netstat both fail. */
@@ -181,20 +205,18 @@ export const queryWindowsTcpListeners = Effect.fn("windowsTcpListeners.query")(f
   processRunner: ProcessRunner.ProcessRunner["Service"],
   netstatCommand: string,
 ) {
-  const rows = yield* readTcpListenerRows(processRunner, netstatCommand);
-  if (rows === null) return null;
-  return rows.filter((row) => row !== null).filter(({ address }) => LOCAL_ADDRESSES.has(address));
+  const read = yield* readTcpListeners(processRunner, netstatCommand);
+  return read?.listeners.filter(({ address }) => LOCAL_ADDRESSES.has(address)) ?? null;
 });
 
 /**
- * Listeners on every address. Resolves to `null` when any of them could not be read, so a caller
+ * Listeners on every address. Resolves to `null` when any TCP row could not be read, so a caller
  * never mistakes a partial list for all of them.
  */
 export const queryAllWindowsTcpListeners = Effect.fn("windowsTcpListeners.queryAll")(function* (
   processRunner: ProcessRunner.ProcessRunner["Service"],
   netstatCommand: string,
 ) {
-  const rows = yield* readTcpListenerRows(processRunner, netstatCommand);
-  const listeners = rows?.filter((row) => row !== null);
-  return listeners === undefined || listeners.length !== rows?.length ? null : listeners;
+  const read = yield* readTcpListeners(processRunner, netstatCommand);
+  return read?.complete ? read.listeners : null;
 });

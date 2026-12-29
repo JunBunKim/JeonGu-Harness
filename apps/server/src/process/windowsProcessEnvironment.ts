@@ -43,6 +43,8 @@ interface NativeProcess {
   readonly parentPid: number;
   readonly commandLine: string;
   readonly variables: ReadonlyArray<string>;
+  /** Whether the block was whole: `name=value` entries, then the empty one Windows ends it with. */
+  readonly complete: boolean;
 }
 
 /** Lazily loads `ffi-rs` and opens kernel32/ntdll on first use; returns null if unavailable. */
@@ -148,11 +150,18 @@ const readNativeProcesses = (
         if (!readInto(handle, envAddress, envBuf)) continue;
         const entries = envBuf.toString("utf16le").split("\0");
         const end = entries.indexOf("");
+        const variables = end === -1 ? entries : entries.slice(0, end);
         processes.set(pid, {
           status: "ok",
           parentPid,
           commandLine: cmdBuf.toString("utf16le"),
-          variables: end === -1 ? entries : entries.slice(0, end),
+          variables,
+          complete:
+            envBuf.length % 2 === 0 &&
+            end > 0 &&
+            // A lone terminator leaves its empty string last; the closing one adds another.
+            end + 1 < entries.length &&
+            variables.every((entry) => entry.indexOf("=", 1) > 0),
         });
       } finally {
         load({
@@ -209,6 +218,9 @@ export const readWindowsProcessEnvironmentNames = Effect.fn("windowsProcessEnvir
           return [pid, { status: "unreadable", reason: "native process reads are unavailable" }];
         }
         if (found.status !== "ok") return [pid, found];
+        if (!found.complete) {
+          return [pid, { status: "unreadable", reason: "the environment block was malformed" }];
+        }
         // Windows keeps per-drive folders in variables whose names start with "=", such as `=C:`.
         const names = found.variables.map((entry) => entry.split(/(?<!^)=/, 1)[0]!);
         return [pid, { status: "ok", names: new Set(names) }];
