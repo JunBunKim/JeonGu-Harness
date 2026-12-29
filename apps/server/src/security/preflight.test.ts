@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -23,7 +24,8 @@ import {
   type StandInBehavior,
   type TailscaleAnswer,
 } from "../testUtils/standInServer.ts";
-import { runSecurityPreflight } from "./preflight.ts";
+import { runSecurityPreflight, SecurityCheckError } from "./preflight.ts";
+import { readProcessImage } from "./processInspection.ts";
 import { resolveProcessQualificationTarget } from "./qualify.ts";
 
 const layer = Layer.mergeAll(
@@ -163,6 +165,27 @@ it.live("passes a safe server, and refuses each unsafe setting, record and recei
     ]);
 
     assert.strictEqual((yield* preflight).pid, server.pid);
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.live("refuses a record written before its process began, as when a pid is used again", () =>
+  Effect.gen(function* () {
+    const { fs, config, writeJson, preflight, start } = yield* makeHome();
+    const { pid } = yield* start();
+    const { createTimeMs } = yield* readProcessImage(pid);
+    const record = JSON.parse(yield* fs.readFileString(config.serverRuntimeStatePath));
+    const startedAt = (value: string) =>
+      writeJson(config.serverRuntimeStatePath, { ...record, startedAt: value });
+    const at = (epochMillis: number) => DateTime.formatIso(DateTime.makeUnsafe(epochMillis));
+
+    yield* startedAt(at(createTimeMs));
+    assert.strictEqual((yield* preflight).pid, pid);
+    for (const stale of [at(createTimeMs - 1), "2020-01-01T00:00:00.000Z", "not a date"]) {
+      yield* startedAt(stale);
+      const error = yield* Effect.flip(preflight);
+      assert.instanceOf(error, SecurityCheckError, stale);
+      assert.include(error.message, "before the process", stale);
+    }
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 

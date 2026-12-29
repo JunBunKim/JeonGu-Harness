@@ -141,7 +141,7 @@ export const verifyRunningServer = Effect.fn("preflight.verifyRunningServer")(fu
   receipt: VerifiedReceipt,
   probe: ProbeContext,
 ) {
-  const { pid, port, serverVersion, managedPolicy } = runtime;
+  const { pid, port, startedAt, serverVersion, managedPolicy } = runtime;
   const exposure = recordedExposure(runtime);
   if (exposure !== null) {
     return yield* new SecurityCheckError({
@@ -154,6 +154,14 @@ export const verifyRunningServer = Effect.fn("preflight.verifyRunningServer")(fu
     });
   }
   const image = yield* readProcessImage(pid);
+  // A server writes its record once it runs, so a process created later only took over its pid. No
+  // tolerance is needed: where the system reports start times coarsely, it rounds them down.
+  const startedAtMs = Date.parse(startedAt);
+  if (!Number.isFinite(startedAtMs) || image.createTimeMs > startedAtMs) {
+    return yield* new SecurityCheckError({
+      detail: `The server's record was not written by process ${pid}: it gives no valid time, or one before the process began. Restart JeonGu.`,
+    });
+  }
   const build = yield* resolveProcessQualificationTarget(image);
   yield* requireQualifiedArtifact(build, receipt);
   yield* verifyQualificationReceipt({

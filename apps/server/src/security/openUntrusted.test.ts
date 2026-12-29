@@ -12,6 +12,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as Stream from "effect/Stream";
@@ -250,31 +251,124 @@ it.live("keeps an opened server's unsaved work however the server stops by itsel
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
-it.live("keeps an opened session that SIGTERM ends, unlike one the user interrupts", () =>
-  Effect.gen(function* () {
-    const { fs, servers, open } = yield* makeFixture;
-    yield* Effect.addFinalizer(() =>
-      Effect.forEach(servers, ({ home }) => Effect.ignore(fs.remove(home, { recursive: true }))),
-    );
-    const before = process.listeners("SIGTERM");
-    const opened = yield* Deferred.make<void>();
-    const running = yield* open(
-      {},
-      { launchBrowser: () => Effect.asVoid(Deferred.succeed(opened, undefined)) },
-    ).pipe(Effect.forkScoped);
-    yield* Effect.raceFirst(Deferred.await(opened), Fiber.join(running));
-    // Only this session's own listener, first in line. The test runner may have others.
-    const [first, ...others] = process.listeners("SIGTERM");
-    assert.deepEqual(others, before);
-    // What the runtime does next for SIGTERM and SIGINT alike.
-    first?.("SIGTERM");
-    yield* Fiber.interrupt(running);
+/**
+ * `t3 security open` as its own program under the runtime's signal handling, with the stand-in for its
+ * server. Windows cannot deliver a signal to be handled, so there a line on stdin raises it inside.
+ */
+const LAUNCHER = `
+import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NetService from "@t3tools/shared/Net";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as NodePath from "node:path";
+import * as NodeUrl from "node:url";
 
-    const { home, pid } = servers[0]!;
+const { root, repo, baseDir, standIn } = JSON.parse(process.argv[1]);
+const source = (file) => import(NodeUrl.pathToFileURL(NodePath.resolve("src", file)).href);
+const ServerConfig = await source("config.ts");
+const ManagedPolicy = await source("policy/ManagedPolicy.ts");
+const ExternalLauncher = await source("process/externalLauncher.ts");
+const ProcessRunner = await source("processRunner.ts");
+const { withTailscale } = await source("testUtils/standInServer.ts");
+const { openUntrustedRepo } = await source("security/openUntrusted.ts");
+
+process.stdin.once("data", (signal) => process.emit(String(signal).trim(), String(signal).trim()));
+let session;
+Effect.gen(function* () {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const withStandIn = ChildProcessSpawner.make((command) => {
+    if (!command.args.includes("--untrusted")) return spawner.spawn(command);
+    const { command: program, args, options } = command;
+    return spawner.spawn(ChildProcess.make(program, [...standIn, ...args], options)).pipe(
+      Effect.tap(({ pid }) =>
+        Effect.sync(() => (session = { pid, home: NodePath.dirname(options.cwd) })),
+      ),
+    );
+  });
+  const launchBrowser = () =>
+    Effect.sync(() => process.stdout.write("OPENED " + JSON.stringify(session) + "\\n"));
+  yield* openUntrustedRepo({ rawRepoPath: repo, openBrowser: true }).pipe(
+    withTailscale(() => "missing"),
+    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, withStandIn),
+    Effect.provideService(HostProcess.IsExecutable, true),
+    Effect.provideService(ExternalLauncher.ExternalLauncher, { launchBrowser }),
+  );
+}).pipe(
+  Effect.provide(
+    Layer.mergeAll(
+      ServerConfig.layerTest(root, baseDir),
+      ManagedPolicy.layerTest(),
+      ProcessRunner.layer,
+      FetchHttpClient.layer,
+      NetService.layer,
+    ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  ),
+  NodeRuntime.runMain,
+);
+`;
+
+const decodeSession = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ pid: Schema.Int, home: Schema.String })),
+);
+
+it.live.each([
+  { signal: "SIGTERM", outcome: "keeps", kept: true },
+  { signal: "SIGINT", outcome: "removes", kept: false },
+] as const)("$outcome an opened session that $signal ends", ({ signal, kept }) =>
+  Effect.gen(function* () {
+    const { fs, path, repo, config, standIn } = yield* makeFixture;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const input = JSON.stringify({
+      root: path.dirname(repo),
+      repo,
+      baseDir: config.baseDir,
+      standIn: standIn.args({}),
+    });
+    const launcher = yield* spawner.spawn(
+      ChildProcess.make(
+        yield* HostProcess.ExecutablePath,
+        ["--input-type=module", "-e", LAUNCHER, input],
+        { cwd: path.resolve(import.meta.dirname, "../.."), stdin: "pipe", stderr: "ignore" },
+      ),
+    );
+    const opened = yield* Deferred.make<string>();
+    const output = yield* launcher.stdout.pipe(
+      Stream.decodeText(),
+      Stream.splitLines,
+      Stream.tap((line) =>
+        line.startsWith("OPENED ") ? Deferred.succeed(opened, line.slice(7)) : Effect.void,
+      ),
+      Stream.runCollect,
+      Effect.map((lines) => lines.join("\n")),
+      Effect.forkScoped,
+    );
+    const { pid, home } = yield* Effect.raceFirst(
+      Deferred.await(opened),
+      Fiber.join(output).pipe(Effect.flatMap((text) => Effect.die(new Error(text)))),
+    ).pipe(Effect.flatMap((text) => decodeSession(text)));
+    yield* Effect.addFinalizer(() => Effect.ignore(fs.remove(home, { recursive: true })));
+    assert.isTrue(isProcessAlive(pid));
+    const unsaved = path.join(home, "t3-home", "worktrees", "unsaved.txt");
+    yield* fs.makeDirectory(path.dirname(unsaved), { recursive: true });
+    yield* fs.writeFileString(unsaved, "work");
+
+    if (yield* HostProcess.isWindows) {
+      yield* Stream.make(signal).pipe(Stream.encodeText, Stream.run(launcher.stdin));
+    } else {
+      yield* Effect.sync(() => process.kill(launcher.pid, signal));
+    }
+    const printed = yield* Fiber.join(output);
     assert.isFalse(isProcessAlive(pid));
-    assert.isTrue(yield* fs.exists(home));
-    assert.include((yield* TestConsole.logLines).join("\n"), `kept in ${home}`);
-    assert.deepEqual(process.listeners("SIGTERM"), before);
+    assert.isTrue(yield* standIn.stoppedCleanly);
+    assert.strictEqual(yield* fs.exists(home), kept);
+    assert.strictEqual(printed.includes(`kept in ${home}`), kept);
+    if (kept) assert.strictEqual(yield* fs.readFileString(unsaved), "work");
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
