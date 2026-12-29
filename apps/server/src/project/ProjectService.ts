@@ -341,11 +341,8 @@ export const make = Effect.gen(function* () {
     audited: UntrustedRepoPath,
   ) {
     const validated = yield* validateUntrustedRepoPath(raw);
-    const windows = yield* HostProcess.isWindows;
-    const same = windows
-      ? validated.toLowerCase() === audited.toLowerCase()
-      : validated === audited;
-    return same ? audited : yield* Effect.fail("It is not the repository this server audited.");
+    if (validated === audited) return audited;
+    return yield* Effect.fail("It is not the repository this server audited.");
   });
 
   const normalizeWorkspaceRoot = (input: {

@@ -239,19 +239,22 @@ it.effect("an untrusted server registers only the repository it audited", () =>
     yield* fs.makeDirectory(repo!);
     yield* fs.makeDirectory(other!);
     const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
-    const service = yield* ProjectService.make.pipe(
-      Effect.provideService(WorkspacePaths.WorkspacePaths, {
-        ...workspacePaths,
-        normalizeWorkspaceRoot: (folder, options) =>
-          folder === repo
-            ? workspacePaths.normalizeWorkspaceRoot(folder, options)
-            : Effect.die(`opened ${folder} before validating its path`),
-      }),
-      Effect.provideService(ServerConfig.ServerConfig, {
-        ...(yield* ServerConfig.ServerConfig),
-        untrustedRepoPath: UntrustedRepoPath.make(repo!),
-      }),
-    );
+    const config = yield* ServerConfig.ServerConfig;
+    const serviceFor = (audited: string) =>
+      ProjectService.make.pipe(
+        Effect.provideService(WorkspacePaths.WorkspacePaths, {
+          ...workspacePaths,
+          normalizeWorkspaceRoot: (folder, options) =>
+            folder === repo
+              ? workspacePaths.normalizeWorkspaceRoot(folder, options)
+              : Effect.die(`opened ${folder} before validating its path`),
+        }),
+        Effect.provideService(ServerConfig.ServerConfig, {
+          ...config,
+          untrustedRepoPath: UntrustedRepoPath.make(audited),
+        }),
+      );
+    const service = yield* serviceFor(repo!);
     const projectId = ProjectId.make("project:audited");
     const create = (workspaceRoot: string, trackedFolders: ReadonlyArray<ProjectTrackedFolder>) =>
       service.create({
@@ -281,9 +284,28 @@ it.effect("an untrusted server registers only the repository it audited", () =>
       );
     }
     yield* Effect.flip(create(repo!, tracked));
+
+    // As on a case-sensitive volume: the folder on disk is `Twin`, the audited one was `twin`.
+    const twin = path.join(root, "Twin");
+    yield* fs.makeDirectory(twin);
+    const auditedTwin = yield* serviceFor(path.join(root, "twin"));
+    const twinInput = {
+      commandId: CommandId.make("command:audited:twin"),
+      projectId: ProjectId.make("project:twin"),
+      title: "Twin",
+      workspaceRoot: twin,
+    };
+    assert.equal((yield* Effect.flip(auditedTwin.create(twinInput)))._tag, "ProjectInvalidError");
+    assert.equal(
+      (yield* Effect.flip(auditedTwin.bootstrap(twinInput)))._tag,
+      "ProjectInvalidError",
+    );
     assert.equal((yield* service.snapshot).projects.length, 0);
     assert.isFalse(yield* fs.exists(missing!));
-    assert.equal((yield* create(path.join(repo!, "..", "repo"), [])).workspaceRoot, repo);
+    // Where the volume ignores case, another spelling is the same folder and is stored as audited.
+    const respelled = path.join(root, "REPO");
+    const accepted = (yield* fs.exists(respelled)) ? respelled : path.join(repo!, "..", "repo");
+    assert.equal((yield* create(accepted, [])).workspaceRoot, repo);
 
     const update = (change: Partial<ProjectService.ProjectUpdateInput>) =>
       service.update({
