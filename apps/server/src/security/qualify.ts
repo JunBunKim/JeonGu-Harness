@@ -132,7 +132,7 @@ export class QualificationUnsupportedBuildError extends Schema.TaggedError<Quali
   { entrypoint: Schema.optional(Schema.String) },
 ) {
   override get message(): string {
-    return "Only a packaged JeonGu server.asar or a standalone t3 binary can be qualified. This server runs from a script that loads the rest of its code from other files, so no single file identifies the build.";
+    return "Only a packaged JeonGu desktop app (server.asar or app.asar) or a standalone t3 binary can be qualified. This server runs from a script that loads the rest of its code from other files, so no single file identifies the build.";
   }
 }
 
@@ -284,7 +284,7 @@ export type QualificationTarget =
   | {
       readonly kind: "packaged-asar";
       readonly executablePath: string;
-      /** Must be the `server.asar` in this executable's own resources folder. */
+      /** Must be the server archive in this executable's own resources folder. */
       readonly asarPath: string;
     }
   | {
@@ -292,6 +292,14 @@ export type QualificationTarget =
       readonly kind: "standalone-binary";
       readonly executablePath: string;
     };
+
+const SERVER_ENTRY = "apps/server/dist/bin.mjs";
+
+/** Where the desktop app ships its server: Windows gives it an archive of its own. */
+const packagedLayout = (platform: NodeJS.Platform) => ({
+  archive: platform === "win32" ? "server.asar" : "app.asar",
+  resources: platform === "darwin" ? "../Resources" : "resources",
+});
 
 /** The build running this process. */
 export const resolveCurrentQualificationTarget = Effect.fn(
@@ -302,15 +310,15 @@ export const resolveCurrentQualificationTarget = Effect.fn(
   if (yield* HostProcess.IsExecutable) {
     return { kind: "standalone-binary", executablePath: command } satisfies QualificationTarget;
   }
-  const archive = `${path.sep}server.asar`;
-  const archiveAt = entrypoint?.lastIndexOf(archive + path.sep) ?? -1;
-  if (entrypoint === undefined || archiveAt === -1) {
+  const { archive } = packagedLayout(yield* HostProcess.Platform);
+  const packagedEntry = `${path.sep}${path.join(archive, SERVER_ENTRY)}`;
+  if (!entrypoint?.endsWith(packagedEntry)) {
     return yield* new QualificationUnsupportedBuildError({ entrypoint });
   }
   return {
     kind: "packaged-asar",
     executablePath: command,
-    asarPath: entrypoint.slice(0, archiveAt + archive.length),
+    asarPath: path.resolve(entrypoint, "../../../.."),
   } satisfies QualificationTarget;
 });
 
@@ -323,12 +331,12 @@ const resolveTarget = Effect.fn("qualify.resolveTarget")(function* (target: Qual
     return { executablePath, entryArgs: [], artifactPath: executablePath };
   }
   const artifactPath = path.resolve(target.asarPath);
-  const resources = (yield* HostProcess.Platform) === "darwin" ? "../Resources" : "resources";
+  const { archive, resources } = packagedLayout(yield* HostProcess.Platform);
   const realPath = (location: string) =>
     fs.realPath(location).pipe(Effect.mapError(artifactError(location)));
   const installation = path.dirname(yield* realPath(executablePath));
   if (
-    path.basename(artifactPath) !== "server.asar" ||
+    path.basename(artifactPath) !== archive ||
     (yield* realPath(path.dirname(artifactPath))) !==
       (yield* realPath(path.join(installation, resources)))
   ) {
@@ -336,7 +344,7 @@ const resolveTarget = Effect.fn("qualify.resolveTarget")(function* (target: Qual
   }
   return {
     executablePath,
-    entryArgs: [path.join(artifactPath, "apps", "server", "dist", "bin.mjs")],
+    entryArgs: [path.join(artifactPath, SERVER_ENTRY)],
     artifactPath,
   };
 });

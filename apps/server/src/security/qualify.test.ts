@@ -172,43 +172,68 @@ it.layer(layer)("qualifyBuild", (it) => {
     }),
   );
 
-  it.effect("refuses an archive from another installation before testing", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const build = yield* setup();
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-qualify-install-" });
-      const resources = (yield* HostProcess.Platform) === "darwin" ? "../Resources" : "resources";
-      const install = Effect.fnUntraced(function* (name: string) {
-        const executablePath = path.join(root, name, "app", "JeonGu");
-        const asarPath = path.join(root, name, "app", resources, "server.asar");
-        yield* fs.makeDirectory(path.dirname(executablePath), { recursive: true });
-        yield* fs.makeDirectory(path.dirname(asarPath), { recursive: true });
-        yield* fs.writeFileString(executablePath, "");
-        yield* fs.writeFileString(asarPath, "tested build");
-        return { kind: "packaged-asar", executablePath, asarPath } as const;
-      });
-      const installed = yield* install("installed");
-      const { asarPath } = yield* install("other");
+  it.effect.each([
+    { platform: "win32", resources: "resources", archive: "server.asar", foreign: "app.asar" },
+    { platform: "darwin", resources: "../Resources", archive: "app.asar", foreign: "server.asar" },
+    { platform: "linux", resources: "resources", archive: "app.asar", foreign: "server.asar" },
+  ] as const)(
+    "qualifies the $platform desktop build only by its own $archive",
+    ({ platform, resources, archive, foreign }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const build = yield* setup();
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-qualify-install-" });
+        const install = Effect.fnUntraced(function* (name: string) {
+          const executablePath = path.join(root, name, "app", "JeonGu");
+          const resourcesPath = path.join(root, name, "app", resources);
+          yield* fs.makeDirectory(path.dirname(executablePath), { recursive: true });
+          yield* fs.makeDirectory(resourcesPath, { recursive: true });
+          yield* fs.writeFileString(executablePath, "");
+          for (const file of [archive, foreign]) {
+            yield* fs.writeFileString(path.join(resourcesPath, file), "tested build");
+          }
+          return { executablePath, asarPath: path.join(resourcesPath, archive) };
+        });
+        const installed = yield* install("installed");
+        const other = yield* install("other");
+        const foreignPath = path.join(path.dirname(installed.asarPath), foreign);
+        const current = (asarPath: string) =>
+          resolveCurrentQualificationTarget().pipe(
+            Effect.provideService(HostProcess.IsExecutable, false),
+            Effect.provideService(HostProcess.ExecutablePath, installed.executablePath),
+            Effect.provideService(HostProcess.Arguments, [
+              installed.executablePath,
+              path.join(asarPath, "apps", "server", "dist", "bin.mjs"),
+            ]),
+          );
 
-      const refused = yield* Effect.flip(build.qualify({ target: { ...installed, asarPath } }));
-      assert.strictEqual(refused._tag, "QualificationTargetError");
-      assert.strictEqual(build.fixtureRuns(), 0);
-      assert.deepStrictEqual(yield* build.files, ["t3"]);
+        const target = yield* current(installed.asarPath);
+        assert.deepStrictEqual(target, { kind: "packaged-asar", ...installed });
+        const unsupported = yield* Effect.flip(current(foreignPath));
+        assert.strictEqual(unsupported._tag, "QualificationUnsupportedBuildError");
+        for (const asarPath of [foreignPath, other.asarPath]) {
+          const refused = yield* Effect.flip(
+            build.qualify({ target: { kind: "packaged-asar", ...installed, asarPath } }),
+          );
+          assert.strictEqual(refused._tag, "QualificationTargetError");
+        }
+        assert.strictEqual(build.fixtureRuns(), 0);
+        assert.deepStrictEqual(yield* build.files, ["t3"]);
 
-      const { receipt } = yield* build.qualify({ target: installed });
-      assert.strictEqual(receipt.artifactPath, installed.asarPath);
-    }),
+        const { receipt } = yield* build.qualify({ target });
+        assert.strictEqual(receipt.artifactPath, installed.asarPath);
+      }).pipe(Effect.provideService(HostProcess.Platform, platform)),
   );
 
-  it.effect("names the running build only when one file holds all of it", () =>
+  it.effect("names a standalone binary and refuses a build spread over several files", () =>
     Effect.gen(function* () {
       const path = yield* Path.Path;
-      const current = (isExecutable: boolean, executablePath: string, entry: string) =>
+      const current = (isExecutable: boolean, executablePath: string, ...entry: Array<string>) =>
         resolveCurrentQualificationTarget().pipe(
           Effect.provideService(HostProcess.IsExecutable, isExecutable),
           Effect.provideService(HostProcess.ExecutablePath, executablePath),
-          Effect.provideService(HostProcess.Arguments, [executablePath, entry, "security"]),
+          Effect.provideService(HostProcess.Arguments, [executablePath, ...entry]),
         );
       // A standalone binary repeats itself at argv[1].
       const standalone = path.resolve("runtime", "t3");
@@ -216,17 +241,17 @@ it.layer(layer)("qualifyBuild", (it) => {
         kind: "standalone-binary",
         executablePath: standalone,
       });
-      const desktop = path.resolve("jeongu", "JeonGu");
-      const asarPath = path.resolve("jeongu", "resources", "server.asar");
-      const packagedEntry = path.join(asarPath, "apps", "server", "dist", "bin.mjs");
-      assert.deepStrictEqual(yield* current(false, desktop, packagedEntry), {
-        kind: "packaged-asar",
-        executablePath: desktop,
-        asarPath,
-      });
-      for (const script of ["src/bin.ts", "server.asar.unpacked/apps/server/dist/bin.mjs"]) {
-        const refused = yield* Effect.flip(current(false, "node", path.resolve(script)));
-        assert.strictEqual(refused._tag, "QualificationUnsupportedBuildError");
+      const refusals = yield* Effect.forEach(
+        [
+          [],
+          ["src/bin.ts"],
+          ["resources/server.asar.unpacked/apps/server/dist/bin.mjs"],
+          ["resources/server.asar/apps/server/dist/other.mjs"],
+        ],
+        (entry) => Effect.flip(current(false, "node", ...entry)),
+      ).pipe(Effect.provideService(HostProcess.Platform, "win32"));
+      for (const refusal of refusals) {
+        assert.strictEqual(refusal._tag, "QualificationUnsupportedBuildError");
       }
     }),
   );
@@ -325,6 +350,9 @@ it.live("starts a standalone binary with its command first", () =>
     const args = yield* fs
       .readFileString(path.join(workDir, "args.json"))
       .pipe(Effect.map((text) => JSON.parse(text) as ReadonlyArray<string>));
-    assert.deepStrictEqual(args.slice(0, 3), ["--host", "127.0.0.1", "--port"]);
+    const valueOf = (flag: string) => args[args.indexOf(flag) + 1];
+    assert.strictEqual(valueOf("--host"), "127.0.0.1");
+    assert.isAbove(Number(valueOf("--port")), 0);
+    assert.notInclude(args, process.execPath);
   }).pipe(Effect.provide(layer)),
 );
