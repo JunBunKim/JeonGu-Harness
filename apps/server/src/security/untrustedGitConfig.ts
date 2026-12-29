@@ -17,6 +17,7 @@ import {
   readDisk,
   resolveSafeGitExecutable,
   scrubPathForUntrusted,
+  type UntrustedPathError,
   type UntrustedRepoPath,
   validateUntrustedRepoPath,
 } from "./untrustedPath.ts";
@@ -37,6 +38,7 @@ const REFUSALS = {
   "cyclic-include": "the config includes itself",
   "include-too-deep": "the config includes are nested too deeply",
   "executable-config": "the config runs a program that cannot be switched off",
+  "unsupported-location": "a folder above it has a name that Git's search limit cannot hold",
   "isolation-not-empty": "the Git isolation folder is not empty",
 } as const;
 type Refusal = keyof typeof REFUSALS;
@@ -96,25 +98,45 @@ const readStableFile = Effect.fnUntraced(function* (raw: string, maxBytes: numbe
 /** Takes the target exactly as Git does: trimming it would inspect a different folder. */
 const followPointer = Effect.fnUntraced(function* (file: string, prefix: string) {
   const { path, bytes } = yield* readStableFile(file, MAX_POINTER_BYTES);
-  const line = bytes.toString("utf8").replace(/\r?\n$/u, "");
+  const text = bytes.toString("utf8");
+  const line = text.replace(/\r?\n$/u, "");
   const target = line.slice(prefix.length);
   if (!line.startsWith(prefix) || target === "" || /[\r\n]/u.test(target))
     return yield* refuse("malformed-pointer", path);
-  return yield* inspectLocalPath(joinUncollapsed(NodePath.dirname(path), target), "folder");
+  const raw = joinUncollapsed(NodePath.dirname(path), target);
+  return { folder: yield* inspectLocalPath(raw, "folder"), text };
 });
 
-const resolveUntrustedGitDirs = Effect.fn("untrustedGitConfig.resolveGitDirs")(function* (
+const folderIdentity = (path: string) =>
+  readDisk(path, () => NodeFSP.lstat(path, { bigint: true })).pipe(
+    Effect.map(({ dev, ino }) => `${dev}:${ino}`),
+  );
+
+/** Finds the config files Git starts from. `state` changes when any step would resolve anew. */
+const resolveUntrustedGitConfigRoots = Effect.fn("untrustedGitConfig.resolveRoots")(function* (
   repoRoot: UntrustedRepoPath,
 ) {
   const dotGit = NodePath.join(repoRoot, ".git");
   const info = yield* lstatIfPresent(dotGit);
-  if (info === null) return null;
-  const gitDir = yield* info.isDirectory()
-    ? inspectLocalPath(dotGit, "folder")
-    : followPointer(dotGit, "gitdir: ");
-  const pointer = NodePath.join(gitDir, "commondir");
-  const commonDir = (yield* lstatIfPresent(pointer)) ? yield* followPointer(pointer, "") : gitDir;
-  return { gitDir, commonDir };
+  if (info === null) return { roots: [], state: "" };
+  const git = info.isDirectory()
+    ? { folder: yield* inspectLocalPath(dotGit, "folder"), text: "" }
+    : yield* followPointer(dotGit, "gitdir: ");
+  const pointer = NodePath.join(git.folder, "commondir");
+  const common = (yield* lstatIfPresent(pointer))
+    ? yield* followPointer(pointer, "")
+    : { folder: git.folder, text: "" };
+  const roots: Array<string> = [];
+  for (const folder of new Set([common.folder, git.folder])) {
+    for (const name of ["config", "config.worktree"]) {
+      const root = NodePath.join(folder, name);
+      if (yield* lstatIfPresent(root)) roots.push(root);
+    }
+  }
+  const identities = yield* Effect.forEach([git.folder, common.folder], folderIdentity);
+  // Pointer files are never empty, and neither they nor paths may contain NUL.
+  const steps = [git.text, git.folder, common.text, common.folder, ...identities, ...roots];
+  return { roots, state: steps.join("\0") };
 });
 
 const listConfigFile = Effect.fn("untrustedGitConfig.listConfigFile")(function* (
@@ -187,37 +209,48 @@ const collectUntrustedGitConfigEntries = Effect.fn("untrustedGitConfig.collectEn
   repoRoot: UntrustedRepoPath,
   git: { readonly executable: string; readonly path: string },
 ) {
-  const dirs = yield* resolveUntrustedGitDirs(repoRoot);
-  if (dirs === null) return [];
-  const pending: Array<{ readonly raw: string; readonly includedBy: ReadonlyArray<string> }> = [];
-  for (const folder of new Set([dirs.commonDir, dirs.gitDir])) {
-    for (const name of ["config", "config.worktree"]) {
-      const raw = NodePath.join(folder, name);
-      if (yield* lstatIfPresent(raw)) pending.push({ raw, includedBy: [] });
-    }
-  }
-
+  const { roots, state } = yield* resolveUntrustedGitConfigRoots(repoRoot);
   const entries: Array<GitConfigEntry> = [];
-  const inspected = new Map<string, Buffer>();
-  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    const { path, bytes } = yield* readStableFile(next.raw, MAX_CONFIG_BYTES);
-    if (next.includedBy.includes(path)) return yield* refuse("cyclic-include", path);
-    if (next.includedBy.length > MAX_INCLUDE_DEPTH) return yield* refuse("include-too-deep", path);
-    if (inspected.has(path)) continue;
-    inspected.set(path, bytes);
-    const includedBy = [...next.includedBy, path];
+  const inspected = new Map<string, { readonly bytes: Buffer; readonly includeDepth: number }>();
+
+  /**
+   * Returns how many levels of includes are below the file. Untraced: it runs once per include
+   * inside this operation's span.
+   */
+  const inspect = Effect.fnUntraced(function* (
+    raw: string,
+    includedBy: ReadonlyArray<string>,
+  ): Effect.fn.Return<
+    number,
+    UntrustedPathError | UntrustedGitConfigError,
+    ChildProcessSpawner.ChildProcessSpawner
+  > {
+    const { path, bytes } = yield* readStableFile(raw, MAX_CONFIG_BYTES);
+    if (includedBy.includes(path)) return yield* refuse("cyclic-include", path);
+    const known = inspected.get(path);
+    if (includedBy.length + (known?.includeDepth ?? 0) > MAX_INCLUDE_DEPTH)
+      return yield* refuse("include-too-deep", path);
+    if (known !== undefined) return known.includeDepth;
+    let includeDepth = 0;
     for (const entry of yield* listConfigFile(path, git)) {
       entries.push(entry);
       if (!isInclude(entry)) continue;
       // Git expands `~` and `%(prefix)`, so the literal path would be the wrong file to check.
       if (entry.value === "" || /^(?:~|%\()/u.test(entry.value))
         return yield* refuse("unsupported-include", path);
-      pending.push({ raw: joinUncollapsed(NodePath.dirname(path), entry.value), includedBy });
+      const target = joinUncollapsed(NodePath.dirname(path), entry.value);
+      includeDepth = Math.max(includeDepth, 1 + (yield* inspect(target, [...includedBy, path])));
     }
-  }
+    inspected.set(path, { bytes, includeDepth });
+    return includeDepth;
+  });
+  for (const root of roots) yield* inspect(root, []);
+
+  const current = yield* resolveUntrustedGitConfigRoots(repoRoot);
+  if (current.state !== state) return yield* refuse("changed", NodePath.join(repoRoot, ".git"));
   for (const [path, before] of inspected) {
     const { bytes } = yield* readStableFile(path, MAX_CONFIG_BYTES);
-    if (!bytes.equals(before)) return yield* refuse("changed", path);
+    if (!bytes.equals(before.bytes)) return yield* refuse("changed", path);
   }
   return entries;
 });
@@ -302,7 +335,19 @@ const prepareUntrustedGitIsolationDir = Effect.fn("untrustedGitConfig.prepareIso
   },
 );
 
+/**
+ * Without its own `.git`, Git would search the folders above for a repository nobody audited.
+ * Null at a drive or filesystem root, which has nothing above it.
+ */
+const resolveGitCeiling = Effect.fnUntraced(function* (repoRoot: UntrustedRepoPath) {
+  const parent = NodePath.dirname(repoRoot);
+  // Git splits the list at the delimiter and has no way to escape it.
+  if (parent.includes(NodePath.delimiter)) return yield* refuse("unsupported-location", repoRoot);
+  return parent === repoRoot ? null : parent;
+});
+
 const buildSafeGitEnv = (
+  ceiling: string | null,
   isolation: { readonly hooksDir: string; readonly globalConfig: string },
   overrides: ReadonlyArray<ReadonlyArray<string>>,
 ): Record<string, string> => {
@@ -322,6 +367,7 @@ const buildSafeGitEnv = (
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_TERMINAL_PROMPT: "0",
     GIT_ALLOW_PROTOCOL: "file:http:https:ssh",
+    ...(ceiling === null ? {} : { GIT_CEILING_DIRECTORIES: ceiling }),
     GIT_CONFIG_COUNT: String(pairs.length),
     ...Object.fromEntries(
       pairs.flatMap(([key = "", value = ""], index) => [
@@ -342,12 +388,13 @@ export const auditUntrustedRepo = Effect.fn("untrustedGitConfig.auditRepo")(func
   readonly isolationDir: string;
 }) {
   const repoRoot = yield* validateUntrustedRepoPath(input.rawRepoPath);
+  const ceiling = yield* resolveGitCeiling(repoRoot);
   yield* assertNoNestedReposOrSubmodules(repoRoot);
   const path = yield* scrubPathForUntrusted(input.rawPath, repoRoot);
   const executable = yield* resolveSafeGitExecutable(path, repoRoot);
   const entries = yield* collectUntrustedGitConfigEntries(repoRoot, { executable, path });
   const overrides = yield* classifyUntrustedGitConfigEntries(entries);
   const isolation = yield* prepareUntrustedGitIsolationDir(input.isolationDir);
-  const gitEnv = buildSafeGitEnv(isolation, overrides);
+  const gitEnv = buildSafeGitEnv(ceiling, isolation, overrides);
   return { repoRoot, path, gitExecutable: executable, gitEnv };
 });

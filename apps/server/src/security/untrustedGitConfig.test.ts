@@ -35,12 +35,27 @@ const makeFixture = Effect.gen(function* () {
   return { root, repo, git, audit, refusal, refusalOf };
 });
 
-/** The `GIT_CONFIG_*` pairs in the order Git applies them. */
-const overridesIn = (env: Record<string, string>) =>
-  Array.from({ length: Number(env.GIT_CONFIG_COUNT) }, (_, index) => [
-    env[`GIT_CONFIG_KEY_${index}`],
-    env[`GIT_CONFIG_VALUE_${index}`],
-  ]);
+/** The value Git ends up with for each overridden key: the last pair wins. */
+const effectiveConfig = (env: Record<string, string>) =>
+  Object.fromEntries(
+    Array.from({ length: Number(env.GIT_CONFIG_COUNT) }, (_, index) => [
+      env[`GIT_CONFIG_KEY_${index}`],
+      env[`GIT_CONFIG_VALUE_${index}`],
+    ]),
+  );
+
+/** Runs Git with only the given environment and returns its exit code. */
+const runGit = Effect.fnUntraced(function* (
+  { gitExecutable, path }: { readonly gitExecutable: string; readonly path: string },
+  cwd: string,
+  args: ReadonlyArray<string>,
+  env: Record<string, string>,
+) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const { SystemRoot = "" } = yield* HostProcess.Environment;
+  const options = { cwd, env: { PATH: path, SystemRoot, ...env }, extendEnv: false };
+  return yield* spawner.exitCode(ChildProcess.make(gitExecutable, args, options));
+});
 
 const EXECUTABLE = {
   diff: ["external"],
@@ -131,64 +146,132 @@ describe("untrustedGitConfig", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("refuses a config that changes after it was checked", () =>
+  it.effect("limits include depth on every path to a file, whichever is followed first", () =>
     Effect.gen(function* () {
-      const { git, audit } = yield* makeFixture;
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const config = NodePath.join(git, "config");
-      yield* write(config, "[include]\npath = last.cfg");
-      const last = NodePath.join(git, "last.cfg");
-      yield* write(last, "[a]\nb = c");
-      const changing = ChildProcessSpawner.ChildProcessSpawner.of({
-        ...spawner,
-        spawn: (command) =>
-          (command._tag === "StandardCommand" && command.args.includes(last)
-            ? write(config, "[diff]\nexternal = evil")
-            : Effect.void
-          ).pipe(Effect.andThen(spawner.spawn(command))),
-      });
-      const error = yield* audit().pipe(
-        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, changing),
-        Effect.flip,
-      );
-      expect(error).toMatchObject({ reason: "changed", path: config });
+      const { git, audit, refusalOf } = yield* makeFixture;
+      const include = (name: string) => `[include]\npath = ${name}\n`;
+      for (let depth = 1; depth < 9; depth++)
+        yield* write(NodePath.join(git, `a${depth}`), include(`a${depth + 1}`));
+      yield* write(NodePath.join(git, "a9"), include("shared"));
+      yield* write(NodePath.join(git, "shared"), include("last"));
+      yield* write(NodePath.join(git, "last"), "");
+      // `a1` puts `last` at depth 11, while `shared` alone puts it at depth 2.
+      for (const config of [include("a1") + include("shared"), include("shared") + include("a1")])
+        expect((yield* refusalOf(config)).reason).toBe("include-too-deep");
+      yield* write(NodePath.join(git, "config"), include("shared") + include("a2"));
+      yield* audit();
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect(
-    "lets real Git work in a repository and its worktree without running its programs",
-    () =>
-      Effect.gen(function* () {
-        const { root, repo, git, audit } = yield* makeFixture;
-        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const { SystemRoot = "" } = yield* HostProcess.Environment;
-        const outside = NodePath.join(root, "plain");
-        yield* write(NodePath.join(outside, "notes.txt"), "");
-        const plain = yield* audit(outside);
-        expect(overridesIn(plain.gitEnv)).toHaveLength(8);
+  it.effect("refuses Git files that change after they were checked", () =>
+    Effect.gen(function* () {
+      const { root, git, audit } = yield* makeFixture;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const last = NodePath.join(root, "last.cfg");
+      yield* write(last, "[a]\nb = c");
+      const benign = "[include]\npath = ../../last.cfg";
+      const evil = "[diff]\nexternal = evil";
+      const pointed = NodePath.join(root, "pointed");
+      yield* write(NodePath.join(pointed, ".git"), "gitdir: safe\n");
+      yield* write(NodePath.join(pointed, "safe", "config"), benign);
+      yield* write(NodePath.join(pointed, "evil", "config"), evil);
+      yield* write(NodePath.join(root, "common", "config"), evil);
 
-        const run = (cwd: string, args: ReadonlyArray<string>, env: Record<string, string>) =>
-          spawner.string(
-            ChildProcess.make(plain.gitExecutable, args, {
-              cwd,
-              env: { PATH: plain.path, SystemRoot, ...env },
-              extendEnv: false,
+      /** Audits while `path` is rewritten during the listing of the last included file. */
+      const refusalWhenWriting = (path: string, content: string, repo?: string) =>
+        audit(repo).pipe(
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.ChildProcessSpawner.of({
+              ...spawner,
+              spawn: (command) =>
+                (command._tag === "StandardCommand" && command.args.includes(last)
+                  ? write(path, content)
+                  : Effect.void
+                ).pipe(Effect.andThen(spawner.spawn(command))),
             }),
-          );
-        const trusting = {
-          GIT_CONFIG_NOSYSTEM: "1",
-          GIT_CONFIG_GLOBAL: plain.gitEnv.GIT_CONFIG_GLOBAL!,
-        };
-        const marker = NodePath.join(root, "marker").replaceAll("\\", "/");
-        const ran = Effect.promise(() => NodeFSP.readFile(marker, "utf8").catch(() => ""));
-        const hooks = NodePath.join(root, "hooks").replaceAll("\\", "/");
-        const hook = NodePath.join(hooks, "pre-commit");
-        yield* write(hook, `#!/bin/sh\necho hooksPath >> '${marker}'\n`);
-        yield* Effect.promise(() => NodeFSP.chmod(hook, 0o755));
-        yield* run(repo, ["init", "-q"], trusting);
-        yield* write(
-          NodePath.join(git, "config"),
-          `[core]
+          ),
+          Effect.flip,
+          Effect.map((error) => error.reason),
+        );
+      const config = NodePath.join(git, "config");
+      yield* write(config, benign);
+      expect(yield* refusalWhenWriting(config, evil)).toBe("changed");
+      yield* write(config, benign);
+      const pointer = NodePath.join(pointed, ".git");
+      expect(yield* refusalWhenWriting(pointer, "gitdir: evil\n", pointed)).toBe("changed");
+      const commonDir = NodePath.join(git, "commondir");
+      expect(yield* refusalWhenWriting(commonDir, "../../common\n")).toBe("changed");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps Git out of a repository around the audited folder", () =>
+    Effect.gen(function* () {
+      const { root, repo, git, audit } = yield* makeFixture;
+      const marker = NodePath.join(root, "marker").replaceAll("\\", "/");
+      const inner = NodePath.join(repo, "inner");
+      yield* write(NodePath.join(inner, "deep", "a.txt"), "aaa");
+      const audited = yield* audit(inner);
+      const inside = (args: ReadonlyArray<string>, env: Record<string, string>, cwd = inner) =>
+        runGit(audited, cwd, args, env);
+      expect(yield* inside(["init", "-q", repo], audited.gitEnv, root)).toBe(0);
+      yield* write(
+        NodePath.join(git, "config"),
+        `[core]\nrepositoryFormatVersion = 0\n[filter "evil"]\nclean = "echo filter >> '${marker}'; cat"\n`,
+      );
+      yield* write(NodePath.join(repo, ".gitattributes"), "*.txt filter=evil\n");
+      const ran = Effect.promise(() => NodeFSP.readFile(marker, "utf8").catch(() => ""));
+
+      for (const cwd of [inner, NodePath.join(inner, "deep")])
+        expect(yield* inside(["add", "."], audited.gitEnv, cwd)).toBe(128);
+      expect(yield* ran).toBe("");
+      // Without the ceiling, the same environment finds the outer repository and runs its filter.
+      const { GIT_CEILING_DIRECTORIES: _ceiling, ...open } = audited.gitEnv;
+      expect(yield* inside(["add", "."], open)).toBe(0);
+      expect(yield* ran).toContain("filter");
+
+      if (yield* HostProcess.isWindows) {
+        // Git splits the ceiling list at `;`, which Windows allows in folder names.
+        const split = NodePath.join(root, "a;b", "repo");
+        yield* write(NodePath.join(split, "x"), "");
+        expect((yield* Effect.flip(audit(split))).reason).toBe("unsupported-location");
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("lets real Git work without running the repository's programs", () =>
+    Effect.gen(function* () {
+      const { root, repo, git, audit } = yield* makeFixture;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const outside = NodePath.join(root, "plain");
+      yield* write(NodePath.join(outside, "notes.txt"), "");
+      const plain = yield* audit(outside);
+      expect(effectiveConfig(plain.gitEnv)).toMatchObject({
+        "core.fsmonitor": "false",
+        "protocol.ext.allow": "never",
+        "protocol.git.allow": "never",
+        "submodule.recurse": "false",
+        "fetch.recursesubmodules": "false",
+        "credential.helper": "",
+        "safe.bareRepository": "explicit",
+      });
+
+      const run = (cwd: string, args: ReadonlyArray<string>, env: Record<string, string>) =>
+        runGit(plain, cwd, args, env).pipe(Effect.map((exitCode) => expect(exitCode).toBe(0)));
+      const trusting = {
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: plain.gitEnv.GIT_CONFIG_GLOBAL!,
+      };
+      const marker = NodePath.join(root, "marker").replaceAll("\\", "/");
+      const ran = Effect.promise(() => NodeFSP.readFile(marker, "utf8").catch(() => ""));
+      const hooks = NodePath.join(root, "hooks").replaceAll("\\", "/");
+      const hook = NodePath.join(hooks, "pre-commit");
+      yield* write(hook, `#!/bin/sh\necho hooksPath >> '${marker}'\n`);
+      yield* Effect.promise(() => NodeFSP.chmod(hook, 0o755));
+      yield* run(repo, ["init", "-q"], trusting);
+      yield* write(
+        NodePath.join(git, "config"),
+        `[core]
   repositoryFormatVersion = 0
   hooksPath = ${hooks}
   fsmonitor = "echo fsmonitor >> '${marker}'; false"
@@ -206,35 +289,40 @@ describe("untrustedGitConfig", () => {
 [credential "https://example.com"]
   helper = "!echo credential >> '${marker}'"
 `,
-        );
-        yield* write(NodePath.join(repo, ".gitattributes"), "*.txt filter=evil\n");
-        yield* write(NodePath.join(repo, "a.txt"), "aaa");
-        const { gitEnv } = yield* audit();
-        expect(overridesIn(gitEnv).slice(8)).toEqual([
-          ["filter.evil.clean", ""],
-          ["filter.evil.smudge", ""],
-          ["filter.evil.process", ""],
-          ["filter.evil.required", "false"],
-          ["hook.evil.event", ""],
-          ["hook.evil.command", ""],
-          ["credential.https://example.com.helper", ""],
-        ]);
-        yield* run(repo, ["add", "."], gitEnv);
-        yield* run(repo, ["commit", "-qm", "safe"], gitEnv);
-        expect(yield* run(repo, ["show", "HEAD:a.txt"], gitEnv)).toBe("aaa");
-        expect(yield* ran).toBe("");
+      );
+      yield* write(NodePath.join(repo, ".gitattributes"), "*.txt filter=evil\n");
+      yield* write(NodePath.join(repo, "a.txt"), "aaa");
+      const { gitEnv } = yield* audit();
+      expect(effectiveConfig(gitEnv)).toMatchObject({
+        "filter.evil.clean": "",
+        "filter.evil.smudge": "",
+        "filter.evil.process": "",
+        "filter.evil.required": "false",
+        "hook.evil.event": "",
+        "hook.evil.command": "",
+        "credential.https://example.com.helper": "",
+      });
+      yield* run(repo, ["add", "."], gitEnv);
+      yield* run(repo, ["commit", "-qm", "safe"], gitEnv);
+      const show = ChildProcess.make(plain.gitExecutable, ["show", "HEAD:a.txt"], {
+        cwd: repo,
+        env: gitEnv,
+        extendEnv: true,
+      });
+      expect(yield* spawner.string(show)).toBe("aaa");
+      expect(yield* ran).toBe("");
 
-        const worktree = NodePath.join(root, "worktree");
-        yield* run(repo, ["worktree", "add", "-q", worktree], gitEnv);
-        expect((yield* audit(worktree)).gitEnv).toEqual(gitEnv);
-        expect(yield* ran).toBe("");
+      const worktree = NodePath.join(root, "worktree");
+      yield* run(repo, ["worktree", "add", "-q", worktree], gitEnv);
+      expect(effectiveConfig((yield* audit(worktree)).gitEnv)).toEqual(effectiveConfig(gitEnv));
+      expect(yield* ran).toBe("");
 
-        // The same repository does run them for a Git without these overrides.
-        yield* write(NodePath.join(repo, "a.txt"), "aaaa");
-        yield* run(repo, ["add", "."], trusting);
-        yield* run(repo, ["commit", "-qm", "unsafe"], trusting);
-        for (const program of ["fsmonitor", "filter", "hooksPath"])
-          expect(yield* ran).toContain(program);
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      // The same repository does run them for a Git without these overrides.
+      yield* write(NodePath.join(repo, "a.txt"), "aaaa");
+      yield* run(repo, ["add", "."], trusting);
+      yield* run(repo, ["commit", "-qm", "unsafe"], trusting);
+      for (const program of ["fsmonitor", "filter", "hooksPath"])
+        expect(yield* ran).toContain(program);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
