@@ -431,6 +431,7 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
               workspaceSnapshotsOnDemand: true,
               discoveryDeltas: true,
               checkStampDeltas: true,
+              documentsWorkFolder: true,
             });
           },
         ),
@@ -444,7 +445,7 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
           },
         ),
 
-        Rpc.startConfigSub(compactHost, { count: 6, subscribeOptions: COMPACT_CONFIG_OPTS }),
+        Rpc.startConfigSub(compactHost, { count: 7, subscribeOptions: COMPACT_CONFIG_OPTS }),
         Rpc.expectRequests(
           compactHost,
           WS_METHODS.subscribeServerConfig,
@@ -453,6 +454,11 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
         ),
         Rpc.sendConfig(compactHost, {
           chunks: [
+            {
+              version: 1,
+              type: "documentsWorkFolderUpdated",
+              payload: { documentsWorkFolder: "Agent Work", status: "unconfirmed" },
+            },
             {
               version: 1,
               type: "settingsPatched",
@@ -521,19 +527,20 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
         Rpc.expectConfigSub(compactHost, "delivers expanded live merges", (live) => {
           expect(live.map((e) => e.type)).toEqual([
             "snapshot",
+            "documentsWorkFolderUpdated",
             "settingsUpdated",
             "keybindingsUpdated",
             "usageLimitSourcesUpdated",
             "checkStampsUpdated",
             "discoveryUpdated",
           ]);
-          if (live[1]?.type === "settingsUpdated") {
-            expect(live[1].payload.settings).toEqual(nextSettings);
+          if (live[2]?.type === "settingsUpdated") {
+            expect(live[2].payload.settings).toEqual(nextSettings);
           }
-          if (live[2]?.type === "keybindingsUpdated") {
-            expect(live[2].payload.keybindings).toHaveLength(DEFAULT_RESOLVED_KEYBINDINGS.length);
+          if (live[3]?.type === "keybindingsUpdated") {
+            expect(live[3].payload.keybindings).toHaveLength(DEFAULT_RESOLVED_KEYBINDINGS.length);
             expect(
-              live[2].payload.keybindings.filter((r) => r.command === "terminal.toggle"),
+              live[3].payload.keybindings.filter((r) => r.command === "terminal.toggle"),
             ).toEqual(overrideRule);
           }
         }),
@@ -546,6 +553,7 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
               type: "snapshot",
               config: {
                 settings: nextSettings,
+                documentsWorkFolder: { documentsWorkFolder: "Agent Work", status: "unconfirmed" },
                 providers: [{ instanceId: "codex", checkedAt: T1, usageLimits: { checkedAt: T1 } }],
                 directEndpoints: [{ httpBaseUrl: "http://192.168.1.99:3773", kind: "lan" }],
               },

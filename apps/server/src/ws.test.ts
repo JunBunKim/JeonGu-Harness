@@ -137,6 +137,7 @@ import * as Keybindings from "./keybindings.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as RpcInstrumentation from "./observability/RpcInstrumentation.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
+import * as SafetyFloorSettingsService from "./jeongu/SafetyFloorSettingsService.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import * as ServerSettings from "./serverSettings.ts";
@@ -429,6 +430,7 @@ const makeLayerConfigSources = () => {
     EventLoopMonitor.layer,
     Keybindings.layer,
     EnvironmentTheme.layer,
+    SafetyFloorSettingsService.layer,
     ProviderInstanceRegistry.layerEmpty,
     ExternalLauncher.layer,
     SessionStore.layer,
@@ -2097,6 +2099,75 @@ it.effect(
 
       yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
     }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
+);
+
+it.effect(
+  "a saved Documents folder needs the settings grant, reaches only clients that asked for it, and survives late snapshots",
+  () =>
+    Effect.gen(function* () {
+      const id = "documents-folder-test";
+      const finishScratch = yield* Deferred.make<void>();
+      const services = Layer.mergeAll(
+        layerServerConfigRpcServices(id),
+        overrideService(ManagedProjectFolders.ManagedProjectFolders, {
+          scratchRoot: Effect.succeedNone,
+          settledScratchRoot: Deferred.await(finishScratch).pipe(
+            Effect.as(Option.some("/t3/scratch")),
+          ),
+          namedProjectsRoot: process.cwd(),
+        }),
+      );
+      const rpcs = pickWsRpcs([
+        WS_METHODS.subscribeServerConfig,
+        WS_METHODS.serverSetDocumentsWorkFolder,
+      ]);
+      const clientWith = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
+        RpcTest.makeClient(rpcs).pipe(
+          Effect.provide(
+            makeServerConfigRpcLayer(id, scopes).pipe(
+              Layer.provide(services),
+              Layer.merge(RpcAuthorization.layer(scopes)),
+            ),
+          ),
+        );
+      const reader = yield* clientWith([AuthOrchestrationReadScope]);
+      const editor = yield* clientWith([AuthSettingsWriteScope]);
+      const olderEvents = yield* reader[WS_METHODS.subscribeServerConfig]({}).pipe(
+        Stream.toQueue({ capacity: "unbounded" }),
+      );
+      const optedInEvents = yield* reader[WS_METHODS.subscribeServerConfig]({
+        documentsWorkFolder: true,
+      }).pipe(Stream.toQueue({ capacity: "unbounded" }));
+      const takeSnapshotFolder = (events: typeof olderEvents) =>
+        Queue.take(events).pipe(
+          Effect.map((event) =>
+            event.type === "snapshot" ? event.config.documentsWorkFolder : event.type,
+          ),
+        );
+      const off = { documentsWorkFolder: "", status: "ok" } as const;
+      const saved = { documentsWorkFolder: "Agent Work", status: "ok" } as const;
+      assert.deepEqual(yield* takeSnapshotFolder(olderEvents), off);
+      assert.deepEqual(yield* takeSnapshotFolder(optedInEvents), off);
+
+      const save = { documentsWorkFolder: "Agent Work" };
+      const refused = yield* Effect.flip(reader[WS_METHODS.serverSetDocumentsWorkFolder](save));
+      assert.include(refused, { requiredPermission: AuthSettingsWriteScope });
+      const safetyFloor = yield* SafetyFloorSettingsService.SafetyFloorSettingsService;
+      assert.deepEqual(yield* safetyFloor.getState, off);
+
+      assert.deepEqual(yield* editor[WS_METHODS.serverSetDocumentsWorkFolder](save), saved);
+      assert.deepEqual(yield* safetyFloor.getState, saved);
+      assert.deepEqual(yield* Queue.take(optedInEvents), {
+        version: 1,
+        type: "documentsWorkFolderUpdated",
+        payload: saved,
+      });
+
+      // The older client's next event is this snapshot, so the save itself sent it nothing.
+      yield* Deferred.succeed(finishScratch, undefined);
+      assert.deepEqual(yield* takeSnapshotFolder(olderEvents), saved);
+      assert.deepEqual(yield* takeSnapshotFolder(optedInEvents), saved);
+    }).pipe(Effect.scoped, Effect.provide(Layer.fresh(layerConfigSources))),
 );
 
 it.effect("access changes made while the snapshot loads reach the client after it", () =>

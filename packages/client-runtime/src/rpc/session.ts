@@ -475,7 +475,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       ...(options.modelCapabilityProfiles === true ? { modelCapabilityProfiles: true } : {}),
     };
   };
-  // Config state merges fetched snapshots, discovery deltas, and check-stamp deltas back in,
+  // Config state merges fetched snapshots, discovery and check-stamp deltas, and folder saves in,
   // so no subscriber needs them broadcast. An explicit `false` opts a subscriber out.
   const withSessionConfigDefaults = (
     input: ServerConfigSubscriptionInput,
@@ -483,6 +483,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     ...input,
     discoveryDeltas: input.discoveryDeltas ?? true,
     checkStampDeltas: input.checkStampDeltas ?? true,
+    documentsWorkFolder: input.documentsWorkFolder ?? true,
   });
   const withWireSubscriptionDefaults = (input: ServerConfigSubscriptionInput) => ({
     ...input,
