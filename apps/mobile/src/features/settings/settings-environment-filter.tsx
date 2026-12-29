@@ -173,6 +173,7 @@ export function useSettingsEnvironmentFilter() {
   );
   return useMemo(
     () => ({
+      allEnvironments: environments,
       availableTargets,
       selectedEnvironments,
       selectedTargets,

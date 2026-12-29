@@ -206,6 +206,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const {
+    allEnvironments,
     selectedEnvironments,
     selectedTargets,
     scopeConfigPending,
@@ -727,7 +728,10 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                   <AgentFeedbackSection targets={selectedTargets} writable={writableEnvironments} />
                 ) : null}
                 {!projectSelected ? (
-                  <DocumentsWorkFolderSection environments={selectedEnvironments} />
+                  <DocumentsWorkFolderSection
+                    environments={selectedEnvironments}
+                    knownEnvironments={allEnvironments}
+                  />
                 ) : null}
                 {!projectSelected ? <StaleProposalCardsSection targets={selectedTargets} /> : null}
               </>

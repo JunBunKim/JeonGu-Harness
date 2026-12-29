@@ -3,6 +3,7 @@ import { expect, it } from "vite-plus/test";
 import {
   canClearDocumentsWorkFolder,
   canSaveDocumentsWorkFolder,
+  documentsWorkFolderHeadingLabel,
   documentsWorkFolderTargetLabel,
   isDocumentsWorkFolderLocked,
 } from "./documentsWorkFolder.ts";
@@ -57,4 +58,9 @@ it("disambiguates duplicate environment labels by host, url, or id", () => {
   const sameA = { environmentId: "env-a", label: "devbox", displayUrl: null };
   const sameB = { environmentId: "env-b", label: "devbox", displayUrl: null };
   expect(documentsWorkFolderTargetLabel(sameA, [sameA, sameB])).toBe("devbox · env-a");
+
+  expect(documentsWorkFolderHeadingLabel(desk, [desk], [desk, hostA])).toBeNull();
+  expect(documentsWorkFolderHeadingLabel(hostA, [hostA], [hostA, hostB])).toBe(
+    "devbox · a.example:3773",
+  );
 });

@@ -24,6 +24,7 @@ const { Children, mocks } = vi.hoisted(() => ({
     targetsChanged: () => {},
     targets: [] as ReturnType<typeof environment>[],
     selectedEnvironments: null as ReturnType<typeof environment>[] | null,
+    allEnvironments: null as ReturnType<typeof environment>[] | null,
     readOnly: new Set<string>(),
     projectSelected: false,
   },
@@ -194,6 +195,7 @@ vi.mock("./settings-environment-filter", () => ({
   useSettingsEnvironmentFilter: () => {
     [, mocks.targetsChanged] = useReducer((count: number) => count + 1, 0);
     return {
+      allEnvironments: mocks.allEnvironments ?? mocks.selectedEnvironments ?? mocks.targets,
       selectedTargets: mocks.targets,
       selectedEnvironments: mocks.selectedEnvironments ?? mocks.targets,
       projectGroups: [
@@ -252,6 +254,7 @@ beforeEach(() => {
   root = createRoot(container);
   mocks.targets = [environment("local", "Local")];
   mocks.selectedEnvironments = null;
+  mocks.allEnvironments = null;
   mocks.targetsChanged = () => {};
   mocks.projectSelected = false;
   mocks.readOnly = new Set();
@@ -497,6 +500,19 @@ describe("Documents work folder", () => {
       ),
     ).not.toBeNull();
 
+    mocks.targets = [devA];
+    mocks.selectedEnvironments = [devA];
+    mocks.allEnvironments = [devA, devB];
+    act(() => {
+      root.render(<SettingsEnvironmentMaintenanceRouteScreen />);
+      mocks.targetsChanged();
+    });
+    expect(
+      container.querySelector(
+        'section[aria-label="Documents work folder · devbox · a.example:3773"]',
+      ),
+    ).not.toBeNull();
+
     const desk = environment("desk", "Desk", "https://desk.example:3773");
     const laptop = environment("laptop", "Laptop", "https://laptop.example:3773");
     desk.serverConfig.documentsWorkFolder = { documentsWorkFolder: "DeskWork", status: "ok" };
@@ -504,6 +520,7 @@ describe("Documents work folder", () => {
     laptop.connection.phase = "offline";
     mocks.targets = [desk];
     mocks.selectedEnvironments = [desk, laptop];
+    mocks.allEnvironments = [desk, laptop];
     act(() => {
       root.render(<SettingsEnvironmentMaintenanceRouteScreen />);
       mocks.targetsChanged();

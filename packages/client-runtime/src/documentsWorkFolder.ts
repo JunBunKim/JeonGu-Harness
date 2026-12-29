@@ -81,6 +81,15 @@ export function documentsWorkFolderTargetLabel(
   return `${environment.label} · ${secondary}`;
 }
 
+export function documentsWorkFolderHeadingLabel(
+  environment: DocumentsWorkFolderScopeEnvironment,
+  selectedEnvironments: readonly DocumentsWorkFolderScopeEnvironment[],
+  knownEnvironments: readonly DocumentsWorkFolderScopeEnvironment[] = selectedEnvironments,
+): string | null {
+  const label = documentsWorkFolderTargetLabel(environment, knownEnvironments);
+  return selectedEnvironments.length > 1 || label !== environment.label ? label : null;
+}
+
 const decodeFolder = Schema.decodeUnknownOption(DocumentsWorkFolder);
 
 export function validateDocumentsWorkFolderDraft(

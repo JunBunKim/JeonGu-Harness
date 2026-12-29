@@ -3,9 +3,9 @@ import {
   DOCUMENTS_WORK_FOLDER_COPY,
   canClearDocumentsWorkFolder,
   canSaveDocumentsWorkFolder,
+  documentsWorkFolderHeadingLabel,
   documentsWorkFolderLockNotice,
   documentsWorkFolderSaveError,
-  documentsWorkFolderTargetLabel,
   isDocumentsWorkFolderLocked,
   supportsDocumentsWorkFolder,
   validateDocumentsWorkFolderDraft,
@@ -28,6 +28,7 @@ type FolderConfig = Pick<ServerConfig, "documentsWorkFolder" | "managedPolicy">;
 
 export function DocumentsWorkFolderSection({
   environments,
+  knownEnvironments = environments,
 }: {
   readonly environments: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
@@ -36,6 +37,11 @@ export function DocumentsWorkFolderSection({
     readonly connection: { readonly phase: EnvironmentConnectionPhase };
     readonly serverConfig: FolderConfig | null;
   }>;
+  readonly knownEnvironments?: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly label: string;
+    readonly displayUrl: string | null;
+  }>;
 }) {
   const capable = environments.flatMap((environment) =>
     environment.connection.phase === "connected" &&
@@ -43,7 +49,11 @@ export function DocumentsWorkFolderSection({
       ? [
           {
             environmentId: environment.environmentId,
-            label: documentsWorkFolderTargetLabel(environment, environments),
+            headingLabel: documentsWorkFolderHeadingLabel(
+              environment,
+              environments,
+              knownEnvironments,
+            ),
             serverConfig: environment.serverConfig,
             state: environment.serverConfig.documentsWorkFolder,
           },
@@ -53,14 +63,13 @@ export function DocumentsWorkFolderSection({
   if (capable.length === 0) return null;
   return (
     <View className="gap-3">
-      {capable.map(({ environmentId, label, serverConfig, state }) => (
+      {capable.map(({ environmentId, headingLabel, serverConfig, state }) => (
         <EnvironmentDocumentsWorkFolder
           key={environmentId}
           environmentId={environmentId}
-          label={label}
+          headingLabel={headingLabel}
           serverConfig={serverConfig}
           state={state}
-          showEnvironmentLabel={environments.length > 1}
         />
       ))}
     </View>
@@ -69,16 +78,14 @@ export function DocumentsWorkFolderSection({
 
 function EnvironmentDocumentsWorkFolder({
   environmentId,
-  label,
+  headingLabel,
   serverConfig,
   state,
-  showEnvironmentLabel,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly label: string;
+  readonly headingLabel: string | null;
   readonly serverConfig: FolderConfig;
   readonly state: SafetyFloorDocumentsState;
-  readonly showEnvironmentLabel: boolean;
 }) {
   const m = useMessages();
   const canWrite = useAtomValue(
@@ -126,7 +133,7 @@ function EnvironmentDocumentsWorkFolder({
 
   return (
     <SettingsSection
-      title={showEnvironmentLabel ? `${title} · ${label}` : title}
+      title={headingLabel === null ? title : `${title} · ${headingLabel}`}
       footer={lines([notice, m(DOCUMENTS_WORK_FOLDER_COPY.description)])}
       problem={lines([parsed.ok ? null : m(parsed.message), error])}
       separated

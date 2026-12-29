@@ -456,6 +456,7 @@ export function ServerSettingsScreen() {
   const theme = useTheme();
   const m = useMessages();
   const {
+    allEnvironments,
     selectedEnvironments,
     selectedTargets,
     scopeConfigPending,
@@ -968,6 +969,7 @@ export function ServerSettingsScreen() {
             toggle={toggle}
             onOpenEnvironment={(environmentId) => navigation.push("Environment", { environmentId })}
             environments={selectedEnvironments}
+            knownEnvironments={allEnvironments}
             targets={selectedTargets}
           />
         ) : null}
@@ -983,6 +985,7 @@ const footerOf = (footer: string | undefined) => (footer === undefined ? {} : { 
 function MaintenanceSections(props: {
   readonly projectSelected: boolean;
   readonly environments: ReadonlyArray<SettingsScopeEnvironment>;
+  readonly knownEnvironments: ReadonlyArray<SettingsScopeEnvironment>;
   readonly targets: ReadonlyArray<SettingsTarget>;
   readonly toggle: (
     key:
@@ -1050,7 +1053,10 @@ function MaintenanceSections(props: {
         )}
       </GroupedSection>
       {props.projectSelected ? null : (
-        <DocumentsWorkFolderSection environments={props.environments} />
+        <DocumentsWorkFolderSection
+          environments={props.environments}
+          knownEnvironments={props.knownEnvironments}
+        />
       )}
       {props.projectSelected ? null : <StaleProposalCardsSection targets={props.targets} />}
       {feedback.map((entry) => (

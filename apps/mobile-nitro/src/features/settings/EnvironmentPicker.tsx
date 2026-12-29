@@ -180,6 +180,7 @@ export function useSettingsScopeFilter() {
   );
 
   return {
+    allEnvironments,
     availableTargets,
     selectedEnvironments,
     selectedTargets,
