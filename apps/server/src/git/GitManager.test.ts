@@ -84,6 +84,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitManager from "./GitManager.ts";
 
@@ -723,7 +724,7 @@ function makeManager(input?: {
   textGeneration?: Partial<FakeGitTextGeneration>;
   providers?: ReadonlyArray<ServerProvider>;
   serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
-  settingsReadError?: ServerSettingsError;
+  settingsRead?: ServerSettings.ServerSettingsService["Service"]["getSettings"];
   setupScriptRunner?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"];
   defaultBranchRead?: Deferred.Deferred<void>;
   gitCommands?: string[];
@@ -746,13 +747,11 @@ function makeManager(input?: {
     prefix: "t3-git-manager-test-",
   });
 
-  const settingsReadError = input?.settingsReadError;
+  const settingsRead = input?.settingsRead;
   const layerServerSettings = Layer.effect(
     ServerSettings.ServerSettingsService,
     Effect.map(ServerSettings.ServerSettingsService, (service) =>
-      settingsReadError === undefined
-        ? service
-        : { ...service, getSettings: Effect.fail(settingsReadError) },
+      settingsRead === undefined ? service : { ...service, getSettings: settingsRead },
     ),
   ).pipe(Layer.provide(ServerSettings.ServerSettingsService.layerTest(input?.serverSettings)));
 
@@ -5524,15 +5523,56 @@ it.layer(layerGitManagerTest, { buildPerTest: true, concurrent: true })("GitMana
       }),
   );
 
+  /** What the server reads from a settings.json with these contents. */
+  const settingsFrom = (contents: string) =>
+    Effect.gen(function* () {
+      const { settingsPath } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(settingsPath, contents);
+      return yield* ServerSettings.readServerSettingsFromDisk;
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-git-manager-settings-" }),
+          ManagedPolicy.layerTest(),
+        ).pipe(Layer.provideMerge(NodeServices.layer)),
+      ),
+      Effect.orDie,
+    );
+
   it.effect.each([
-    { failure: "nothing", honored: [true, true, true] },
-    { failure: "the project lookup", honored: [false, false, false] },
-    // Only the pull request names a thread, so only it depends on that lookup.
-    { failure: "the thread lookup", honored: [true, true, false] },
-    { failure: "the settings read", honored: [false, false, false] },
+    { when: "every lookup works", honored: [true, true, true] },
+    {
+      when: "the project lookup fails",
+      seed: dropTables("projection_projects"),
+      honored: [false, false, false],
+    },
+    {
+      // Only the pull request names a thread, so only it depends on that lookup.
+      when: "the thread lookup fails",
+      seed: dropTables(THREADS_TABLE),
+      honored: [true, true, false],
+    },
+    {
+      when: "the settings read fails",
+      settingsRead: Effect.fail(
+        new ServerSettingsError({ settingsPath: "settings.json", operation: "read-file" }),
+      ),
+      honored: [false, false, false],
+    },
+    {
+      when: "settings.json is valid",
+      settingsRead: settingsFrom('{ "defaultAutoPull": true }'),
+      honored: [true, true, true],
+    },
+    {
+      when: "settings.json is malformed",
+      settingsRead: settingsFrom('{ "worktreeSubmodules": "no'),
+      honored: [false, false, false],
+    },
   ])(
-    "a repository's submodule opt-in is ignored when settings are unknown: $failure fails",
-    ({ failure, honored }) =>
+    "a repository's submodule opt-in applies only when settings are known: $when",
+    ({ seed, settingsRead, honored }) =>
       Effect.gen(function* () {
         const repoDir = yield* makeTempDir("t3code-git-manager-");
         yield* initRepo(repoDir);
@@ -5556,16 +5596,8 @@ it.layer(layerGitManagerTest, { buildPerTest: true, concurrent: true })("GitMana
               [ProjectId.make("project:no-submodules")]: { worktreeSubmodules: "none" },
             },
           },
-          ...(failure === "the project lookup" ? { seed: dropTables("projection_projects") } : {}),
-          ...(failure === "the thread lookup" ? { seed: dropTables(THREADS_TABLE) } : {}),
-          ...(failure === "the settings read"
-            ? {
-                settingsReadError: new ServerSettingsError({
-                  settingsPath: "settings.json",
-                  operation: "read-file",
-                }),
-              }
-            : {}),
+          ...(seed === undefined ? {} : { seed }),
+          ...(settingsRead === undefined ? {} : { settingsRead }),
           providerScenario: {
             pullRequest: {
               number: 88,
@@ -5581,7 +5613,12 @@ it.layer(layerGitManagerTest, { buildPerTest: true, concurrent: true })("GitMana
         const checksOutSubmodules = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
           Effect.sync(() => gitCommands.splice(0)).pipe(
             Effect.andThen(effect),
-            Effect.map(() => gitCommands.some((args) => args.includes("submodule init"))),
+            // The `submodule` command, or any Git command told to recurse into submodules.
+            Effect.map(() =>
+              gitCommands.some((args) =>
+                /(?:^|\s)(?:submodule(?=\s|$)|--recurse-submodules(?!=(?:no|false)))/.test(args),
+              ),
+            ),
           );
         const worktreePath = NodePath.join(yield* makeTempDir("t3code-git-worktrees-"), "created");
 

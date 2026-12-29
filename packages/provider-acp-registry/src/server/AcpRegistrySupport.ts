@@ -48,6 +48,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
+import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
@@ -2297,7 +2298,8 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
     let command: string;
     let args: ReadonlyArray<string>;
     let commandBinDirectory: string | undefined;
-    const effectiveEnvironment = environment ?? hostEnvironment;
+    const effectiveEnvironment =
+      environment ?? (yield* mergeProviderInstanceEnvironment(undefined, hostEnvironment));
     const commandOverride = settings.commandPath.trim();
     if (commandOverride.length > 0) {
       const resolvedOverride = yield* resolveExecutable(commandOverride, effectiveEnvironment);
@@ -2370,7 +2372,8 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
             detail: "Local ACP provider requires an executable.",
           });
         }
-        const env = environment ?? hostEnvironment;
+        const env =
+          environment ?? (yield* mergeProviderInstanceEnvironment(undefined, hostEnvironment));
         const command = yield* resolveExecutable(executable, env);
         if (command === undefined) {
           return yield* new AcpRegistryError({

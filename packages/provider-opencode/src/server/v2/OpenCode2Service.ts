@@ -94,10 +94,6 @@ export const replaceOutdatedService = Effect.fn("OpenCode2Service.replaceOutdate
       .pipe(Effect.option, Effect.map(Option.flatMap(decodeServiceConfig)));
     // The CLI passes configured variables but never lets them move the registration file.
     const { XDG_STATE_HOME: _state, ...configured } = Option.getOrUndefined(config)?.env ?? {};
-    const env: Record<string, string> = {};
-    for (const [name, value] of Object.entries({ ...input.environment, ...configured })) {
-      if (value !== undefined) env[name] = value;
-    }
 
     if ((yield* Service.discover({ file, version })) !== undefined) return;
 
@@ -108,8 +104,13 @@ export const replaceOutdatedService = Effect.fn("OpenCode2Service.replaceOutdate
         Service.ensure({
           file,
           command: [command.command, ...command.args],
-          // T3 Desktop's backend sets this; undefined overrides the inherited value at spawn.
-          env: { ...env, ELECTRON_RUN_AS_NODE: undefined } as unknown as Record<string, string>,
+          // The client spawns with this over process.env, so a variable stays out only as undefined:
+          // withheld credentials arrive that way, and T3 Desktop's backend sets ELECTRON_RUN_AS_NODE.
+          env: {
+            ...input.environment,
+            ...configured,
+            ELECTRON_RUN_AS_NODE: undefined,
+          } as unknown as Record<string, string>,
         }),
       ),
       Effect.uninterruptible,

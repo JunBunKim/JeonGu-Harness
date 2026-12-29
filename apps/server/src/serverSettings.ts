@@ -868,6 +868,8 @@ const unreadableSettings = (
   promptSuggestionsEnabled: false,
   agentFeedback: { mode: "off" },
   telemetryTier: "off",
+  // The default null would let the repository's t3.json turn submodules on.
+  worktreeSubmodules: "none",
 });
 
 /**

@@ -34,6 +34,8 @@ it.layer(NodeServices.layer)("replaceOutdatedService", (it) => {
           PATH: binDirectory,
           OPENCODE_CONFIG_DIR: home,
           ELECTRON_RUN_AS_NODE: "1",
+          // The provider env marks a withheld credential this way.
+          GH_TOKEN: undefined,
         };
         yield* fileSystem.writeFileString(
           path.join(home, "service.json"),
@@ -91,6 +93,8 @@ it.layer(NodeServices.layer)("replaceOutdatedService", (it) => {
           command: [path.join(binDirectory, "opencode"), "serve", "--service"],
           env: { ...environment, PATH: "/nowhere", ELECTRON_RUN_AS_NODE: undefined },
         });
+        // The client spawns over process.env, so a dropped key would bring the credential back.
+        expect(service.ensure.mock.calls[0]?.[0].env).toHaveProperty("GH_TOKEN", undefined);
       }),
   );
 });

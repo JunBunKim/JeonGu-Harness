@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Effect has no incremental digest or free-space query.
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
+import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ModelManifest from "./ModelManifest.ts";
 import { cliArchiveTarCommand } from "@t3tools/shared/cliRelease";
@@ -1147,10 +1148,11 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
               .remove(directory, { recursive: true, force: true })
               .pipe(retryWhileWindowsHoldsHandles, Effect.orDie),
         );
+        const baseEnv = yield* mergeProviderInstanceEnvironment(undefined, environment);
         const profile = yield* prepareAntigravityProfile({
           profileDirectory,
           platform,
-          baseEnv: environment,
+          baseEnv,
         });
         const { makeAntigravityAcpRuntime } = yield* Effect.tryPromise({
           try: () => import("./acp/AntigravityAcpSupport.ts"),
@@ -1166,7 +1168,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
             installation: executable,
             profile,
             cwd: profileDirectory,
-            baseEnv: environment,
+            baseEnv,
           }),
           cwd: profileDirectory,
           childProcessSpawner:

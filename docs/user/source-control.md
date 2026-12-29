@@ -18,7 +18,7 @@ Install Git and authenticate on the machine running your T3 Code server (for rem
 | **Cursor Origin**         | Install [Origin CLI](https://cursor.com/docs/origin/cli) and run `origin auth login` (`origin auth setup-git` if push prompts for credentials). Uses private HTTPS repos; GitHub-mirrored PRs stay on GitHub.                                                                                                                                                                                                             |
 | **TanStack Source**       | Save a token in Settings, set `SRC_TOKEN`, or run `src auth login --web`. Supports live CI logs, private PRs on public repos, and issues.                                                                                                                                                                                                                                                                                 |
 
-A `GH_TOKEN` or `GITHUB_TOKEN` in the server env signs in T3 Code's own GitHub features only. Agents and terminals don't inherit it, so `gh` is signed out there if that token was your only login. To give them access, run `gh auth login` on that machine, or add `GH_TOKEN` to a provider instance's **Environment** settings.
+A `GH_TOKEN` or `GITHUB_TOKEN` in the server env signs in T3 Code's own GitHub features only. Agents and terminals don't inherit it, so `gh` is signed out there if that token was your only login. To give them access, run `gh auth login` on that machine, or add `GH_TOKEN` to a provider instance's **Environment** settings (Cursor uses only the `gh` login).
 
 ### Several GitHub accounts
 

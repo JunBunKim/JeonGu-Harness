@@ -9,6 +9,8 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
 import * as CursorAgentSdkProcessRunner from "./CursorAgentSdkProcessRunner.ts";
@@ -266,7 +268,7 @@ describe("CursorAgentSdkProcessRunner", () => {
   });
 
   it.live(
-    "runs a full session out of process with ordered deltas, scope hooks, and clean shutdown",
+    "runs a full session out of process with ordered deltas, scope hooks, no ambient credentials, and clean shutdown",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -276,11 +278,14 @@ describe("CursorAgentSdkProcessRunner", () => {
           const unregisteredPids: Array<number> = [];
           const stoppedUnits: Array<string> = [];
           const protocolEvents: Array<string> = [];
+          const spawned: Array<ChildProcess.StandardCommand> = [];
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
           const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
             resolveLaunch: Effect.succeed({
               command: executable,
               args: [scriptPath],
+              env: { T3_TEST_LAUNCH: "kept" },
               registerProcess: (pid) => {
                 registeredPids.push(pid);
                 return () => unregisteredPids.push(pid);
@@ -304,9 +309,34 @@ describe("CursorAgentSdkProcessRunner", () => {
               controlGroups: Effect.undefined,
               clear: () => Effect.void,
             }),
+            Effect.provideService(
+              ChildProcessSpawner.ChildProcessSpawner,
+              ChildProcessSpawner.make((command) => {
+                if (ChildProcess.isStandardCommand(command)) spawned.push(command);
+                return spawner.spawn(command);
+              }),
+            ),
+            Effect.provideService(HostProcess.Environment, {
+              ...process.env,
+              T3_TEST_HOST: "kept",
+              SSH_AUTH_SOCK: "/tmp/host-agent.sock",
+              GITHUB_TOKEN: "ghp_host",
+              GH_TOKEN: "gho_host",
+            }),
           );
 
           const session = yield* runner.open(openInput);
+          assert.lengthOf(spawned, 1);
+          const { env = {}, extendEnv } = spawned[0]!.options;
+          for (const name of ["SSH_AUTH_SOCK", "GITHUB_TOKEN", "GH_TOKEN"]) {
+            assert.isUndefined(env[name], name);
+          }
+          assert.isFalse(extendEnv);
+          assert.include(env, {
+            T3_TEST_HOST: "kept",
+            T3_TEST_LAUNCH: "kept",
+            ELECTRON_RUN_AS_NODE: "1",
+          });
           assert.equal(session.agentId, "agent-worker-1");
           assert.isTrue(session.isAlive?.());
           const otherSession = yield* runner.open({

@@ -1,4 +1,5 @@
 import type { AgentMessage, InteractionUpdate, RunResult, SteerAckOutcome } from "@cursor/sdk";
+import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { trackAgentProcess, AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -171,7 +172,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
           Effect.mapError((cause) => toRunnerError("worker.launch", cause)),
         );
         const env: NodeJS.ProcessEnv = {
-          ...hostEnvironment,
+          ...(yield* mergeProviderInstanceEnvironment(undefined, hostEnvironment)),
           ...launch.env,
           ELECTRON_RUN_AS_NODE: "1",
         };
@@ -191,6 +192,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
                 stdout: "pipe",
                 stderr: "pipe",
                 env,
+                extendEnv: false,
                 killSignal: "SIGTERM",
                 forceKillAfter: WORKER_EXIT_TIMEOUT,
               }),
