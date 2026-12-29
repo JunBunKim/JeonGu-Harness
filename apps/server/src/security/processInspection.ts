@@ -33,6 +33,7 @@ const REASONS = {
   "environment-unreadable": "has an environment that could not be read",
   "forbidden-variable": "has a forbidden environment variable",
   "tree-changing": "kept starting processes during the check",
+  "image-unreadable": "has a program file, arguments or start time that could not be read",
 } as const;
 
 export class ProcessInspectionError extends Schema.TaggedError<ProcessInspectionError>()(
@@ -372,6 +373,109 @@ const NATIVE_READERS: Partial<Record<NodeJS.Platform, ProcessTreeReader>> = {
   linux: linuxTreeReader,
   darwin: macTreeReader,
 };
+
+interface ProcessImage {
+  readonly executablePath: string;
+  /** The first arguments after the program's own name, as far as they could be told apart. */
+  readonly args: ReadonlyArray<string>;
+}
+
+/**
+ * Stops at the first argument whose quotes the plain rule cannot read. No Windows path holds a
+ * quote, so a server's program and entry always come before that point.
+ */
+const leadingWindowsArguments = (commandLine: string): ReadonlyArray<string> => {
+  const token = /\s*(?:"([^"]*)"|([^\s"]+))(?=\s|$)/y;
+  const found: Array<string> = [];
+  for (let match = token.exec(commandLine); match !== null; match = token.exec(commandLine)) {
+    found.push(match[1] ?? match[2]!);
+  }
+  return found;
+};
+
+/** `startedAt` turns the start time in the platform's process list into milliseconds since 1970. */
+const IMAGE_READERS: Partial<
+  Record<
+    NodeJS.Platform,
+    {
+      readonly read: (pid: number) => HostRead<ProcessImage | null>;
+      readonly startedAt: (identity: string) => HostRead<number>;
+    }
+  >
+> = {
+  win32: {
+    read: (pid) =>
+      Effect.map(WindowsProcessEnvironment.readWindowsProcessImage(pid), (image) =>
+        image === null
+          ? null
+          : {
+              executablePath: image.executablePath,
+              args: leadingWindowsArguments(image.commandLine).slice(1),
+            },
+      ),
+    // 100 ns ticks since 1601.
+    startedAt: (identity) =>
+      Effect.succeed(Number(BigInt(identity) / 10_000n) - 11_644_473_600_000),
+  },
+  linux: {
+    read: Effect.fnUntraced(function* (pid) {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const executablePath = yield* fileSystem.readLink(`/proc/${pid}/exe`);
+      const commandLine = yield* fileSystem.readFileString(`/proc/${pid}/cmdline`);
+      return { executablePath, args: commandLine.split("\0").slice(1, -1) };
+    }),
+    // Ticks since boot; every architecture Node runs on reports 100 a second. The boot time is
+    // rounded down, so a program file written just before the start can only be refused.
+    startedAt: Effect.fnUntraced(function* (identity) {
+      const stat = yield* (yield* FileSystem.FileSystem).readFileString("/proc/stat");
+      return Number(/^btime (\d+)$/m.exec(stat)?.[1]) * 1000 + Number(identity) * 10;
+    }),
+  },
+  darwin: {
+    read: Effect.fnUntraced(function* (pid) {
+      const native = yield* MacProcessEnvironment.readMacProcessArguments([pid]);
+      const found = native.get(pid);
+      if (found === undefined) return null;
+      const [program = "", ...entries] = found.text.split("\0");
+      const first = entries.findIndex((entry) => entry !== "");
+      if (first < 0) return null;
+      // The kernel keeps the path as it was given, link included.
+      const executablePath = yield* (yield* FileSystem.FileSystem).realPath(program);
+      return { executablePath, args: entries.slice(first + 1, first + found.argumentCount) };
+    }),
+    startedAt: (identity) => Effect.succeed(Date.parse(`${identity} UTC`)),
+  },
+};
+
+/** What `pid` runs and since when, from the operating system instead of the process's own records. */
+export const readProcessImage = Effect.fn("processInspection.readProcessImage")(function* (
+  pid: number,
+) {
+  const platform = yield* HostProcess.Platform;
+  const [reader, tree] = [IMAGE_READERS[platform], NATIVE_READERS[platform]];
+  if (reader === undefined || tree === undefined) {
+    return yield* new ProcessInspectionError({ reason: "unsupported-platform", pid });
+  }
+  const unreadable = (cause?: unknown) =>
+    new ProcessInspectionError({ reason: "image-unreadable", pid, cause });
+  const identityOf = Effect.map(tree.readParents, (table) => table?.get(pid)?.identity ?? null);
+  return yield* Effect.gen(function* () {
+    const identity = yield* identityOf;
+    const image = yield* reader.read(pid);
+    // Read again: the pid could have passed to another process in between.
+    if (identity === null || image === null || identity !== (yield* identityOf)) return null;
+    const createTimeMs = yield* reader.startedAt(identity);
+    return image.executablePath === "" || !Number.isFinite(createTimeMs)
+      ? null
+      : { ...image, createTimeMs };
+  }).pipe(
+    Effect.mapError(unreadable),
+    Effect.filterOrFail(
+      (image) => image !== null,
+      () => unreadable(),
+    ),
+  );
+});
 
 const processTree = (table: ReadonlyMap<number, ProcessEntry>, rootPid: number) => {
   const tree = new Set([rootPid]);

@@ -84,6 +84,9 @@ const QualificationReceipt = Schema.Union([VerifiedReceipt, PendingReceipt]);
 export type QualificationReceipt = typeof QualificationReceipt.Type;
 
 const decodeReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(QualificationReceipt));
+const decodeVerifiedReceipt = Schema.decodeUnknownEffect(Schema.fromJsonString(VerifiedReceipt));
+
+const RECEIPT_FILE = "security-qualification.json";
 
 export class QualificationIoError extends Schema.TaggedError<QualificationIoError>()(
   "QualificationIoError",
@@ -95,6 +98,15 @@ export class QualificationIoError extends Schema.TaggedError<QualificationIoErro
 ) {
   override get message(): string {
     return `Build qualification could not ${this.operation} at ${this.path}.`;
+  }
+}
+
+export class QualificationMissingError extends Schema.TaggedError<QualificationMissingError>()(
+  "QualificationMissingError",
+  { path: Schema.String, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `No passed build qualification could be read at ${this.path}. Run \`t3 security qualify\` first.`;
   }
 }
 
@@ -248,6 +260,18 @@ export const verifyQualificationReceipt = Effect.fn("qualify.verifyQualification
   },
 );
 
+/** The receipt of a build that passed. Missing, damaged and pending ones all fail. */
+export const readQualificationReceipt = Effect.fn("qualify.readQualificationReceipt")(function* (
+  stateDir: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const receiptPath = (yield* Path.Path).join(stateDir, RECEIPT_FILE);
+  return yield* fs.readFileString(receiptPath).pipe(
+    Effect.flatMap((text) => decodeVerifiedReceipt(text)),
+    Effect.mapError((cause) => new QualificationMissingError({ path: receiptPath, cause })),
+  );
+});
+
 const decodeTraceEvent = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Struct({ event: Schema.String, argv: Schema.optional(Schema.Unknown) }),
@@ -301,29 +325,34 @@ const packagedLayout = (platform: NodeJS.Platform) => ({
   resources: platform === "darwin" ? "../Resources" : "resources",
 });
 
+/** The desktop build whose server entry is `entrypoint`; undefined for any other script. */
+const packagedTarget = Effect.fnUntraced(function* (
+  executablePath: string,
+  entrypoint: string | undefined,
+) {
+  const path = yield* Path.Path;
+  const { archive } = packagedLayout(yield* HostProcess.Platform);
+  if (!entrypoint?.endsWith(`${path.sep}${path.join(archive, SERVER_ENTRY)}`)) return undefined;
+  const asarPath = path.resolve(entrypoint, "../../../..");
+  return { kind: "packaged-asar", executablePath, asarPath } satisfies QualificationTarget;
+});
+
 /** The build running this process. */
 export const resolveCurrentQualificationTarget = Effect.fn(
   "qualify.resolveCurrentQualificationTarget",
 )(function* () {
-  const path = yield* Path.Path;
   const { command, entrypoint } = yield* resolveSelfInvocation();
   if (yield* HostProcess.IsExecutable) {
     return { kind: "standalone-binary", executablePath: command } satisfies QualificationTarget;
   }
-  const { archive } = packagedLayout(yield* HostProcess.Platform);
-  const packagedEntry = `${path.sep}${path.join(archive, SERVER_ENTRY)}`;
-  if (!entrypoint?.endsWith(packagedEntry)) {
-    return yield* new QualificationUnsupportedBuildError({ entrypoint });
-  }
-  return {
-    kind: "packaged-asar",
-    executablePath: command,
-    asarPath: path.resolve(entrypoint, "../../../.."),
-  } satisfies QualificationTarget;
+  const target = yield* packagedTarget(command, entrypoint);
+  return target ?? (yield* new QualificationUnsupportedBuildError({ entrypoint }));
 });
 
 /** Resolves paths here because the fixture runs in another folder, where a relative one names another file. */
-const resolveTarget = Effect.fn("qualify.resolveTarget")(function* (target: QualificationTarget) {
+export const resolveTarget = Effect.fn("qualify.resolveTarget")(function* (
+  target: QualificationTarget,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const executablePath = path.resolve(target.executablePath);
@@ -349,6 +378,24 @@ const resolveTarget = Effect.fn("qualify.resolveTarget")(function* (target: Qual
   };
 });
 
+/** The build a process runs. Anything but a packaged server's own launch counts as its executable. */
+export const resolveProcessQualificationTarget = Effect.fn(
+  "qualify.resolveProcessQualificationTarget",
+)(function* (image: { readonly executablePath: string; readonly args: ReadonlyArray<string> }) {
+  const path = yield* Path.Path;
+  // The desktop app loads its compile cache before the server.
+  const preload = image.args[0] === "--require" ? image.args[1] : undefined;
+  const entrypoint = image.args[preload === undefined ? 0 : 2];
+  const packaged = yield* packagedTarget(image.executablePath, entrypoint);
+  const trusted =
+    packaged !== undefined &&
+    (preload === undefined ||
+      path.resolve(preload).startsWith(`${path.dirname(packaged.asarPath)}${path.sep}`));
+  return yield* resolveTarget(
+    trusted ? packaged : { kind: "standalone-binary", executablePath: image.executablePath },
+  );
+});
+
 export interface QualificationFixtureResult {
   readonly passed: boolean;
   readonly fixtureDigest: string;
@@ -360,10 +407,69 @@ export interface QualificationFixtureResult {
   };
 }
 
-// An allowlist, so SSH_AUTH_SOCK, GITHUB_TOKEN, GH_TOKEN and other inherited secrets never reach the fixture.
+// An allowlist, so SSH_AUTH_SOCK, GITHUB_TOKEN, GH_TOKEN and other inherited secrets never reach an isolated server.
 const WINDOWS_ENV_KEYS =
   "SystemRoot SystemDrive windir ComSpec PATHEXT PROCESSOR_ARCHITECTURE NUMBER_OF_PROCESSORS OS ProgramFiles ProgramData".split(
     " ",
+  );
+
+/** A new temporary folder that is removed with the scope, after anything started in it since. */
+export const makeIsolatedRunDir = Effect.fn("qualify.makeIsolatedRunDir")(function* (
+  prefix: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  return yield* Effect.acquireRelease(fs.makeTempDirectory({ prefix }), (directory) =>
+    // Windows can hold a stopped server's files for a moment.
+    fs.remove(directory, { recursive: true, force: true }).pipe(
+      Effect.retry({ schedule: Schedule.spaced("500 millis"), times: 10 }),
+      Effect.ignore({
+        log: "Warn",
+        message: `Could not remove ${directory}. Delete it yourself.`,
+      }),
+    ),
+  );
+});
+
+/** Creates an empty home in `runDir`. `env` has everything a server in it gets from this host but PATH. */
+export const prepareIsolatedHome = Effect.fn("qualify.prepareIsolatedHome")(function* (
+  runDir: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const hostEnv = yield* HostProcess.Environment;
+  const home = path.join(runDir, "home");
+  const baseDir = path.join(runDir, "t3-home");
+  const temp = path.join(runDir, "tmp");
+  const appData = path.join(home, "AppData", "Roaming");
+  const localAppData = path.join(home, "AppData", "Local");
+  yield* Effect.forEach([baseDir, temp, appData, localAppData], (directory) =>
+    fs.makeDirectory(directory, { recursive: true }),
+  );
+  const env = {
+    ...((yield* HostProcess.isWindows)
+      ? Object.fromEntries(WINDOWS_ENV_KEYS.map((key) => [key, hostEnv[key]]))
+      : undefined),
+    HOME: home,
+    USERPROFILE: home,
+    APPDATA: appData,
+    LOCALAPPDATA: localAppData,
+    TEMP: temp,
+    TMP: temp,
+    TMPDIR: temp,
+    T3CODE_TELEMETRY_ENABLED: "false",
+  };
+  return { home, baseDir, env };
+});
+
+/** The record a server writes once it listens. Fails when it exits first or takes over a minute. */
+export const awaitServerRuntimeState = (
+  server: Pick<ChildProcessSpawner.ChildProcessHandle, "exitCode">,
+  statePath: string,
+) =>
+  readPersistedServerRuntimeState(statePath).pipe(
+    Effect.flatMap(Effect.fromOption),
+    Effect.retry({ schedule: Schedule.spaced("250 millis"), times: 240 }),
+    Effect.raceFirst(Effect.flatMap(server.exitCode, (exitCode) => Effect.fail({ exitCode }))),
   );
 
 const TicketResponse = Schema.Struct({ ticket: Schema.String });
@@ -383,17 +489,11 @@ const runFixtureIn = Effect.fn("qualify.runFixtureIn")(function* (
   const windows = (yield* HostProcess.Platform) === "win32";
   const hostEnv = yield* HostProcess.Environment;
 
-  const home = path.join(runDir, "home");
-  const baseDir = path.join(runDir, "t3-home");
-  const temp = path.join(runDir, "tmp");
-  const appData = path.join(home, "AppData", "Roaming");
-  const localAppData = path.join(home, "AppData", "Local");
+  const { home, baseDir, env: isolatedEnv } = yield* prepareIsolatedHome(runDir);
   const trace = path.join(runDir, "git-trace2.jsonl");
   const sub = path.join(runDir, "fixture-sub");
   const superproject = path.join(runDir, "fixture-super");
-  yield* Effect.forEach([baseDir, temp, appData, localAppData, sub, superproject], (directory) =>
-    fs.makeDirectory(directory, { recursive: true }),
-  );
+  yield* Effect.forEach([sub, superproject], (directory) => fs.makeDirectory(directory));
   yield* fs.writeFileString(
     path.join(home, ".gitconfig"),
     `[user]\n\tname = fixture\n\temail = fixture@example.invalid\n[init]\n\tdefaultBranch = main\n[trace2]\n\teventTarget = "${trace.replaceAll("\\", "/")}"\n`,
@@ -403,23 +503,13 @@ const runFixtureIn = Effect.fn("qualify.runFixtureIn")(function* (
   const git = yield* Effect.fromNullishOr(yield* resolveCommandPath("git"));
   const systemRoot = hostEnv.SystemRoot ?? "C:\\Windows";
   const env = {
-    ...(windows
-      ? Object.fromEntries(WINDOWS_ENV_KEYS.map((key) => [key, hostEnv[key]]))
-      : undefined),
+    ...isolatedEnv,
     PATH: windows
       ? [path.dirname(git), path.join(systemRoot, "System32"), systemRoot].join(";")
       : [path.dirname(git), "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
-    HOME: home,
-    USERPROFILE: home,
-    APPDATA: appData,
-    LOCALAPPDATA: localAppData,
-    TEMP: temp,
-    TMP: temp,
-    TMPDIR: temp,
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_TERMINAL_PROMPT: "0",
     GIT_ALLOW_PROTOCOL: "file",
-    T3CODE_TELEMETRY_ENABLED: "false",
     NODE_USE_ENV_PROXY: "1",
     HTTP_PROXY: "http://127.0.0.1:9",
     HTTPS_PROXY: "http://127.0.0.1:9",
@@ -479,12 +569,9 @@ const runFixtureIn = Effect.fn("qualify.runFixtureIn")(function* (
       },
     ),
   );
-  const state = yield* readPersistedServerRuntimeState(
+  const state = yield* awaitServerRuntimeState(
+    server,
     path.join(baseDir, "userdata", "server-runtime.json"),
-  ).pipe(
-    Effect.flatMap(Effect.fromOption),
-    Effect.retry({ schedule: Schedule.spaced("250 millis"), times: 240 }),
-    Effect.raceFirst(Effect.flatMap(server.exitCode, (exitCode) => Effect.fail({ exitCode }))),
   );
   const { serverVersion, managedPolicy } = state;
   if (
@@ -662,19 +749,7 @@ export const runWorktreeQualificationFixture = Effect.fn("qualify.runWorktreeQua
     const fs = yield* FileSystem.FileSystem;
     let stage = "setup";
     return yield* Effect.gen(function* () {
-      const runDir =
-        options?.workDir ??
-        (yield* Effect.acquireRelease(
-          fs.makeTempDirectory({ prefix: "t3-qualify-" }),
-          // Windows can hold a stopped server's files for a moment.
-          (directory) =>
-            fs
-              .remove(directory, { recursive: true, force: true })
-              .pipe(
-                Effect.retry({ schedule: Schedule.spaced("500 millis"), times: 10 }),
-                Effect.ignore({ log: true }),
-              ),
-        ));
+      const runDir = options?.workDir ?? (yield* makeIsolatedRunDir("t3-qualify-"));
       return yield* runFixtureIn(
         yield* resolveTarget(target),
         yield* fs.realPath(runDir),
@@ -705,7 +780,7 @@ export const qualifyBuild = Effect.fn("qualify.qualifyBuild")(function* (input: 
   const path = yield* Path.Path;
   const { artifactPath } = yield* resolveTarget(input.target);
   const activePolicy = input.activeManagedPolicyFingerprint;
-  const receiptPath = input.receiptPath ?? path.join(input.stateDir, "security-qualification.json");
+  const receiptPath = input.receiptPath ?? path.join(input.stateDir, RECEIPT_FILE);
   const lockPath = `${receiptPath}.lock`;
   const lockError = (cause: unknown) =>
     new QualificationIoError({ operation: "lock", path: lockPath, cause });

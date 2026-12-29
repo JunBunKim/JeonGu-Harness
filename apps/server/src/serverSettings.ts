@@ -600,6 +600,32 @@ export const readServerSettingsFromDisk = Effect.gen(function* () {
   return applyManagedLocks(managed, settings, failure === undefined);
 }).pipe(Effect.withSpan("ServerSettings.readServerSettingsFromDisk"));
 
+export class ServerSettingsUnverifiedError extends Schema.TaggedError<ServerSettingsUnverifiedError>()(
+  "ServerSettingsUnverifiedError",
+  { settingsPath: Schema.String, cause: Schema.optional(Schema.Defect()) },
+) {
+  override get message(): string {
+    return `The settings at ${this.settingsPath} are missing or could not be read in full.`;
+  }
+}
+
+/** The settings the server enforces, for security checks: fails wherever the server falls back. */
+export const readVerifiedServerSettings = Effect.gen(function* () {
+  const { settingsPath } = yield* ServerConfig.ServerConfig;
+  const fs = yield* FileSystem.FileSystem;
+  const policy = yield* ManagedPolicy.ManagedPolicy;
+  const { settings, failure, skippedProviderInstances } = yield* fs
+    .readFileString(settingsPath)
+    .pipe(
+      Effect.map((raw) => decodeSettingsFile(raw, policy.settings)),
+      Effect.mapError((cause) => new ServerSettingsUnverifiedError({ settingsPath, cause })),
+    );
+  if (failure !== undefined || skippedProviderInstances.ids.length > 0) {
+    return yield* new ServerSettingsUnverifiedError({ settingsPath });
+  }
+  return policy.providers.applyLimits(applyManagedLocks(policy.settings, settings, true));
+}).pipe(Effect.withSpan("ServerSettings.readVerifiedServerSettings"));
+
 type ServerSettingsFileReport =
   | { readonly _tag: "Rejected"; readonly settingsPath: string; readonly reason: string }
   | {

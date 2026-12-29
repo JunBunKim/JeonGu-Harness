@@ -1,0 +1,204 @@
+import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
+import { CommandId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { waitForHttpReady } from "@t3tools/shared/httpReadiness";
+import * as NetService from "@t3tools/shared/Net";
+import * as Console from "effect/Console";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as References from "effect/References";
+import * as Schedule from "effect/Schedule";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+
+import packageJson from "../../package.json" with { type: "json" };
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import { serverClient } from "../cli/runningServer.ts";
+import * as ServerConfig from "../config.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ExternalLauncher from "../process/externalLauncher.ts";
+import { requireQualifiedArtifact, SecurityCheckError, verifyRunningServer } from "./preflight.ts";
+import {
+  awaitServerRuntimeState,
+  makeIsolatedRunDir,
+  prepareIsolatedHome,
+  readQualificationReceipt,
+  resolveCurrentQualificationTarget,
+  resolveTarget,
+  verifyQualificationReceipt,
+} from "./qualify.ts";
+import { auditUntrustedRepo } from "./untrustedGitConfig.ts";
+
+/** Signs in to the server through its own data folder and adds the one repository it accepts. */
+const registerRepository = Effect.fn("openUntrusted.registerRepository")(
+  function* (config: ServerConfig.ServerConfig["Service"], origin: string, repoRoot: string) {
+    const path = yield* Path.Path;
+    const random = yield* SecureRandom.SecureRandom;
+    return yield* Effect.gen(function* () {
+      const client = yield* serverClient(origin, AuthStandardClientScopes);
+      yield* client.projects.mutate({
+        headers: {},
+        payload: {
+          type: "project.create",
+          commandId: CommandId.make(yield* random.uuidV4()),
+          projectId: ProjectId.make(yield* random.uuidV4()),
+          title: path.basename(repoRoot).trim() || "project",
+          workspaceRoot: repoRoot,
+        },
+      });
+      return yield* (yield* EnvironmentAuth.EnvironmentAuth).issueStartupPairingUrl(origin);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        EnvironmentAuth.layerRuntime.pipe(
+          Layer.provide(ServerConfig.layer(config)),
+          Layer.provide(Layer.succeed(References.MinimumLogLevel, "Error")),
+        ),
+      ),
+    );
+  },
+  Effect.mapError(
+    () =>
+      // oxlint-disable-next-line t3code/require-error-cause -- Request failures can hold the session token.
+      new SecurityCheckError({
+        detail: "The isolated server passed its checks but did not add the repository.",
+      }),
+  ),
+);
+
+/**
+ * Opens one repository in a server of its own, and returns once that server stops. Nothing starts
+ * before the repository and this build pass, and the repository is added and the link printed only
+ * after the running server passes too. Leaving the scope stops the server and removes its home.
+ */
+export const openUntrustedRepo = Effect.fn("openUntrusted.open")(function* (input: {
+  readonly rawRepoPath: string;
+  readonly openBrowser: boolean;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const net = yield* NetService.NetService;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const everyday = yield* ServerConfig.ServerConfig;
+  const hostEnv = yield* HostProcess.Environment;
+
+  const runDir = yield* fs.realPath(yield* makeIsolatedRunDir("t3-untrusted-"));
+  const audit = yield* auditUntrustedRepo({
+    rawRepoPath: input.rawRepoPath,
+    rawPath: hostEnv.PATH ?? hostEnv.Path ?? hostEnv.path ?? "",
+    isolationDir: path.join(runDir, "audit"),
+  });
+
+  const target = yield* resolveCurrentQualificationTarget();
+  const { executablePath, entryArgs, artifactPath } = yield* resolveTarget(target);
+  const receipt = yield* readQualificationReceipt(everyday.stateDir);
+  yield* requireQualifiedArtifact(artifactPath, receipt);
+  const policy = yield* ManagedPolicy.loadedPolicy(yield* ManagedPolicy.ManagedPolicy);
+  yield* verifyQualificationReceipt({
+    receipt,
+    artifactPath,
+    runtime: {
+      serverVersion: packageJson.version,
+      managedPolicyFingerprint: policy?.fingerprint ?? null,
+    },
+  });
+
+  const { home, baseDir, env } = yield* prepareIsolatedHome(runDir);
+  const paths = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
+  const port = yield* net.reserveLoopbackPort("127.0.0.1");
+  yield* Console.log("The repository passed its checks. Starting an isolated server for it.");
+  const server = yield* spawner.spawn(
+    ChildProcess.make(
+      executablePath,
+      [
+        ...entryArgs,
+        "serve",
+        "--no-browser",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        String(port),
+        "--base-dir",
+        baseDir,
+        "--untrusted",
+        audit.repoRoot,
+      ],
+      {
+        cwd: home,
+        env: {
+          ...env,
+          ...(target.kind === "packaged-asar" ? { ELECTRON_RUN_AS_NODE: "1" } : undefined),
+          ...audit.gitEnv,
+          ...HostProcess.UNTRUSTED_FORCED_ENVIRONMENT,
+          PATH: audit.path,
+        },
+        stdin: "ignore",
+        // `serve` prints a sign-in link of its own, before the checks below.
+        stdout: "ignore",
+        stderr: "ignore",
+        forceKillAfter: "10 seconds",
+      },
+    ),
+  );
+  const runtime = yield* awaitServerRuntimeState(server, paths.serverRuntimeStatePath).pipe(
+    Effect.mapError(
+      (cause) =>
+        new SecurityCheckError({
+          detail:
+            "exitCode" in cause
+              ? `The isolated server stopped while starting (exit code ${cause.exitCode}).`
+              : "The isolated server did not start in time.",
+        }),
+    ),
+  );
+  if (runtime.pid !== server.pid || runtime.port !== port || runtime.untrustedMode !== true) {
+    return yield* new SecurityCheckError({
+      detail: "The isolated server did not start as the untrusted session it was asked for.",
+    });
+  }
+  const { serverVersion } = yield* verifyRunningServer(runtime, receipt).pipe(
+    // A new server runs short commands to find its agents, which can outlast the scan's passes.
+    Effect.retry({
+      while: (error) => error._tag === "ProcessInspectionError" && error.reason === "tree-changing",
+      schedule: Schedule.spaced("1 second"),
+      times: 10,
+    }),
+  );
+
+  const origin = `http://127.0.0.1:${port}`;
+  yield* waitForHttpReady({
+    baseUrl: origin,
+    path: "/.well-known/t3/environment",
+    makeError: () =>
+      new SecurityCheckError({
+        detail: "The isolated server passed its checks but did not answer.",
+      }),
+  });
+  const { devAuthToken: _, ...shared } = everyday;
+  const config = { ...shared, ...paths, baseDir, devUrl: undefined, host: "127.0.0.1", port };
+  const pairingUrl = yield* registerRepository(config, origin, audit.repoRoot);
+  yield* Console.log(
+    [
+      `Opened ${audit.repoRoot} in an isolated JeonGu ${serverVersion}. Only this computer can reach it.`,
+      `  Pairing URL, for one use: ${pairingUrl}`,
+      "Its home is new and empty, so sign in to your agents there.",
+      "Press Ctrl+C to stop it. That deletes its threads, sign-ins and worktrees, so commit what you want to keep.",
+    ].join("\n"),
+  );
+  if (input.openBrowser) {
+    const launcher = yield* ExternalLauncher.ExternalLauncher;
+    // Without the token: other accounts on this computer can read a browser's command line.
+    yield* launcher.launchBrowser(origin).pipe(Effect.ignore);
+  }
+
+  const exitCode = yield* server.exitCode;
+  // 130 is Ctrl+C, which a terminal sends to the server too.
+  if (exitCode !== 0 && exitCode !== 130) {
+    return yield* new SecurityCheckError({
+      detail: `The isolated server stopped by itself (exit code ${exitCode}).`,
+    });
+  }
+}, Effect.scoped);

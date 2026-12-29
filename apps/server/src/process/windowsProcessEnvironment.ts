@@ -18,6 +18,7 @@ const PROCESS_BASIC_INFORMATION_BYTES = 48;
 const PROCESS_PARAMETERS_BYTES = 0x3f8;
 const MAX_ENV_BYTES = 0x400000;
 const ERROR_INVALID_PARAMETER = 87;
+const MAX_LONG_PATH_CHARS = 32_768;
 
 // A single-executable server resolves packages on disk only through `require`.
 const requireForFfi = NodeModule.createRequire(import.meta.url);
@@ -288,6 +289,54 @@ export const readWindowsProcessStartTimes = Effect.fn("windowsProcessEnvironment
     return startTimes;
   },
 );
+
+/** The program file a process runs, which Windows records, and its command line; null when unreadable. */
+export const readWindowsProcessImage = Effect.fn("windowsProcessEnvironment.readImage")(function* (
+  pid: number,
+) {
+  const binding = yield* NativeBinding;
+  if (binding === null) return null;
+  const { DataType, load } = binding;
+  const found = yield* Effect.sync(() => readNativeProcesses(binding, [pid])?.get(pid));
+  if (found?.status !== "ok") return null;
+  return yield* Effect.sync(() => {
+    try {
+      const handle = load({
+        library: KERNEL32,
+        funcName: "OpenProcess",
+        retType: DataType.BigInt,
+        paramsType: [DataType.U32, DataType.I32, DataType.U32],
+        paramsValue: [PROCESS_QUERY_LIMITED_INFORMATION, 0, pid],
+      }) as unknown as bigint;
+      if (handle === 0n) return null;
+      try {
+        const path = Buffer.alloc(MAX_LONG_PATH_CHARS * 2);
+        const length = Buffer.alloc(4);
+        length.writeUInt32LE(MAX_LONG_PATH_CHARS);
+        const read = load({
+          library: KERNEL32,
+          funcName: "QueryFullProcessImageNameW",
+          retType: DataType.I32,
+          paramsType: [DataType.BigInt, DataType.U32, DataType.U8Array, DataType.U8Array],
+          paramsValue: [handle, 0, path, length],
+        }) as number;
+        if (read === 0) return null;
+        const executablePath = path.toString("utf16le", 0, length.readUInt32LE() * 2);
+        return { executablePath, commandLine: found.commandLine };
+      } finally {
+        load({
+          library: KERNEL32,
+          funcName: "CloseHandle",
+          retType: DataType.I32,
+          paramsType: [DataType.BigInt],
+          paramsValue: [handle],
+        });
+      }
+    } catch {
+      return null;
+    }
+  });
+});
 
 // Windows exposes no other process's environment through WMI or a CLI, so this reads it from the
 // process's PEB, which is what Process Explorer does. x64 offsets; WOW64 processes still carry an

@@ -44,12 +44,27 @@ See [Install T3 Code](./install.md#command-line) for installation (`curl -fsSL h
 
 ## Diagnostics and maintenance
 
-| Command               | Description                                                                                                |
-| --------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `t3 doctor`           | Inspect database size and reclaim disk space (`--dry-run`, `--fix`); names a settings file it cannot read. |
-| `t3 security qualify` | Test that this build skips submodules in new worktrees when told to, and record the result (`--retest`).   |
-| `t3 browser setup`    | One-time Linux host setup (AppArmor sandbox profile, libraries, fonts) for the headless preview browser.   |
-| `t3 browser open`     | Open a URL in the thread's built-in browser or the default browser; Linux terminals use it as `BROWSER`.   |
-| `t3 trace summary`    | Summarize local server trace latency and errors (`--since 30m`, `--limit 50`).                             |
-| `t3 triage`           | Launch Claude Code, Codex, or Antigravity in your terminal with the T3 triage playbook.                    |
-| `t3 feedback`         | Send or inspect agent feedback reports (`list [--json]`, `--kind`, `--subject`, `--expected`, `--actual`). |
+| Command            | Description                                                                                                                              |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `t3 doctor`        | Inspect database size and reclaim disk space (`--dry-run`, `--fix`); names a settings file it cannot read.                               |
+| `t3 security`      | Checks for repositories you do not trust (`qualify`, `preflight`, `open <path>`). See [Untrusted repositories](#untrusted-repositories). |
+| `t3 browser setup` | One-time Linux host setup (AppArmor sandbox profile, libraries, fonts) for the headless preview browser.                                 |
+| `t3 browser open`  | Open a URL in the thread's built-in browser or the default browser; Linux terminals use it as `BROWSER`.                                 |
+| `t3 trace summary` | Summarize local server trace latency and errors (`--since 30m`, `--limit 50`).                                                           |
+| `t3 triage`        | Launch Claude Code, Codex, or Antigravity in your terminal with the T3 triage playbook.                                                  |
+| `t3 feedback`      | Send or inspect agent feedback reports (`list [--json]`, `--kind`, `--subject`, `--expected`, `--actual`).                               |
+
+## Untrusted repositories
+
+`t3 security open <path>` opens a repository you do not trust, alone, in a temporary server that only this computer can reach. Run `t3 security qualify` once per installed version first.
+
+| Command                   | Description                                                                                                                                                             |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `t3 security qualify`     | Test that this build skips submodules in new worktrees when told to, and record the result (`--retest`). The other two commands need a passed result.                   |
+| `t3 security preflight`   | Check that the server you use every day is the qualified build, skips submodules in every project, answers only this computer, and holds no Git credentials (`--json`). |
+| `t3 security open <path>` | Check the repository, start the temporary server, check that too, then print a pairing URL and open your browser (`--no-open` only prints).                             |
+
+- `preflight` checks the everyday server only. It does not look at any repository's Git settings, nested repositories, or submodules, so a pass does not make an untrusted repository safe to open there. Use `open` for those.
+- `open` refuses a folder with nested repositories, checked-out submodules, or Git settings that run programs.
+- The temporary server starts empty, so sign in to your agents there. Ctrl+C stops it and deletes its threads, sign-ins, and worktrees. Commit work you want to keep; commits stay in the repository.
+- `open` is not a sandbox. Agents still run as you, and an agent can load settings from the repository, such as `.claude` hooks.

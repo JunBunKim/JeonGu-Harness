@@ -84,3 +84,31 @@ it.effect.each([{ cloudEnabled: true }, { cloudEnabled: false }])(
       assert.strictEqual((yield* readReceipt).worktreeSkipVerified, false);
     }).pipe(Effect.provide(CliTestLayer)),
 );
+
+it.effect.each([{ cloudEnabled: true }, { cloudEnabled: false }])(
+  "fails preflight and open without touching the home they check (cloud $cloudEnabled)",
+  ({ cloudEnabled }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-security-cli-" }),
+      );
+      const baseDir = path.join(root, "home");
+      const repo = path.join(root, "repo");
+      yield* fs.makeDirectory(path.join(repo, "nested", ".git"), { recursive: true });
+      const failure = (...args: ReadonlyArray<string>) =>
+        runCliWith(["security", ...args, "--base-dir", baseDir], { cloudEnabled }).pipe(
+          Effect.flip,
+          Effect.map(String),
+        );
+
+      assert.include(yield* failure("preflight", "--json"), "could not be read in full");
+      const printed = (yield* TestConsole.logLines).join("\n");
+      const result = JSON.parse(printed) as { readonly passed: boolean; readonly error: string };
+      assert.isFalse(result.passed);
+      assert.include(result.error, "could not be read in full");
+      assert.include(yield* failure("open", repo, "--no-open"), "nested repository");
+      assert.isFalse(yield* fs.exists(baseDir));
+    }).pipe(Effect.provide(CliTestLayer)),
+);

@@ -1,0 +1,240 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NetService from "@t3tools/shared/Net";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+
+import * as ServerConfig from "../config.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as WindowsTcpListeners from "../process/windowsTcpListeners.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import {
+  makeStandInServer,
+  passedReceipt,
+  type StandInBehavior,
+} from "../testUtils/standInServer.ts";
+import { runSecurityPreflight } from "./preflight.ts";
+import { resolveProcessQualificationTarget } from "./qualify.ts";
+
+const layer = Layer.mergeAll(
+  NodeServices.layer,
+  NodeCrypto.layer,
+  NetService.layer,
+  ProcessRunner.layer.pipe(Layer.provide(NodeServices.layer)),
+);
+
+/** A home that passes: a qualified copy of Node, standing in for `t3`, runs the server. */
+const makeHome = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const net = yield* NetService.NetService;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const hostEnv = yield* HostProcess.Environment;
+  const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "t3-preflight-" }));
+  // The space makes Windows quote the program in its command line.
+  const program = path.join(root, "a build", (yield* HostProcess.isWindows) ? "t3.exe" : "t3");
+  yield* fs.makeDirectory(path.dirname(program));
+  yield* fs.copyFile(yield* HostProcess.ExecutablePath, program);
+  // Windows changes a program file's timestamp the first time it runs.
+  yield* spawner.string(ChildProcess.make(program, ["--version"]));
+  const config = yield* ServerConfig.ServerConfig.pipe(
+    Effect.provide(ServerConfig.layerTest(root, path.join(root, "home"))),
+  );
+  const standIn = yield* makeStandInServer;
+  const receipt = yield* passedReceipt(program);
+  const receiptPath = path.join(config.stateDir, "security-qualification.json");
+  const writeJson = (file: string, value: unknown) =>
+    fs.writeFileString(file, JSON.stringify(value));
+  yield* writeJson(receiptPath, receipt);
+  yield* writeJson(config.settingsPath, { worktreeSubmodules: "none" });
+
+  const preflight = runSecurityPreflight().pipe(
+    Effect.provideService(ServerConfig.ServerConfig, config),
+    Effect.provide(ManagedPolicy.layerTest()),
+  );
+  return {
+    fs,
+    config,
+    program,
+    receipt,
+    receiptPath,
+    writeJson,
+    preflight,
+    refusal: Effect.flip(preflight).pipe(Effect.map(({ message }) => message)),
+    start: Effect.fnUntraced(function* (behavior: StandInBehavior = {}) {
+      const port = yield* net.reserveLoopbackPort("127.0.0.1");
+      const server = yield* spawner.spawn(
+        ChildProcess.make(
+          program,
+          [...standIn.args(behavior), "--base-dir", config.baseDir, "--port", String(port)],
+          // Only these, so a credential of whoever runs the tests stays out.
+          { env: { SystemRoot: hostEnv.SystemRoot, PATH: hostEnv.PATH }, stdin: "ignore" },
+        ),
+      );
+      yield* server.stdout.pipe(Stream.take(1), Stream.runDrain);
+      return { pid: Number(server.pid), port };
+    }),
+  };
+});
+
+it.live("passes a safe server, and refuses each unsafe setting, record and receipt", () =>
+  Effect.gen(function* () {
+    const { fs, config, program, receipt, receiptPath, writeJson, preflight, refusal, start } =
+      yield* makeHome;
+    assert.include(yield* refusal, "No JeonGu server is running");
+    const server = yield* start();
+    const passed = yield* preflight;
+    assert.deepInclude(passed, server);
+    assert.isAtLeast(passed.processCount, 1);
+
+    /** Refusals with one file changed, which is then put back. */
+    const refuses = Effect.fnUntraced(function* (
+      file: string,
+      changes: ReadonlyArray<readonly [change: Record<string, unknown> | string, reason: string]>,
+    ) {
+      const saved = yield* fs.readFileString(file);
+      for (const [change, reason] of changes) {
+        yield* typeof change === "string"
+          ? fs.writeFileString(file, change)
+          : writeJson(file, { ...JSON.parse(saved), ...change });
+        assert.include(yield* refusal, reason, JSON.stringify(change));
+      }
+      yield* fs.remove(file);
+      assert.isNotEmpty(yield* refusal);
+      yield* fs.writeFileString(file, saved);
+    });
+    const provider = (name: string) => ({
+      providerInstances: {
+        codex: { driver: "codex", environment: [{ name, value: "stand-in-secret" }] },
+      },
+    });
+    yield* refuses(config.settingsPath, [
+      ["{", "could not be read"],
+      [{ providerInstances: { "not an id!": {} } }, "could not be read"],
+      [{ worktreeSubmodules: null }, "New worktrees may check out submodules"],
+      [{ worktreeSubmodules: "recursive" }, "New worktrees may check out submodules"],
+      [
+        { projectSettingsOverrides: { risky: { worktreeSubmodules: "top-level" } } },
+        "Project risky checks out submodules",
+      ],
+      [provider("GH_TOKEN"), "Provider codex gives its agents GH_TOKEN"],
+      [provider("github_token"), "Provider codex gives its agents github_token"],
+      [provider("ssh_auth_sock"), "Provider codex gives its agents ssh_auth_sock"],
+    ]);
+    yield* refuses(config.serverRuntimeStatePath, [
+      [{ boundHost: "0.0.0.0" }, "it listens on 0.0.0.0"],
+      [{ boundHost: null }, "an address it did not record"],
+      [{ tailscaleServeEnabled: true }, "Tailscale Serve is on"],
+      [
+        { connectTunnel: { pid: 1, hostname: "a.example.com", unreachable: false } },
+        "T3 Connect is on",
+      ],
+      [{ port: server.port === 1 ? 2 : 1 }, "is not listening on the expected port"],
+      [{ serverVersion: "0.0.1" }, "server version"],
+      [
+        { managedPolicy: { source: "s", organization: "o", fingerprint: "other" } },
+        "did not load the installed managed policy",
+      ],
+      // This test runner is alive, but it is not the qualified program.
+      [{ pid: process.pid }, "The qualified build is"],
+    ]);
+    yield* refuses(receiptPath, [
+      ["{", "No passed build qualification"],
+      [{ worktreeSkipVerified: false }, "No passed build qualification"],
+      [{ artifactPath: `${program}.old` }, "The qualified build is"],
+      [{ artifactSha256: receipt.artifactSha256.replace(/^./, "x") }, "qualification: artifact."],
+      [{ fixtureDigest: "older" }, "qualification: fixture."],
+    ]);
+
+    assert.strictEqual((yield* preflight).pid, server.pid);
+    // Seconds since 1970, in the year 2096.
+    yield* fs.utimes(program, 4_000_000_000, 4_000_000_000);
+    assert.include(yield* refusal, "artifact newer than the running server");
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.live("refuses a server without a listener, and one whose agent holds a credential", () =>
+  Effect.gen(function* () {
+    const { refusal, start } = yield* makeHome;
+    yield* Effect.scoped(start({ listens: false }).pipe(Effect.andThen(refusal))).pipe(
+      Effect.map((message) => assert.include(message, "has no TCP listener")),
+    );
+    yield* Effect.scoped(start({ leaksCredential: true }).pipe(Effect.andThen(refusal))).pipe(
+      Effect.map((message) => {
+        assert.include(message, "forbidden environment variable");
+        assert.notInclude(message, "stand-in-secret");
+      }),
+    );
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+// Listening on every address for real makes Windows ask the user about its firewall.
+it.live.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
+  "refuses a listener the server did not record",
+  () =>
+    Effect.gen(function* () {
+      const { refusal, start } = yield* makeHome;
+      const { pid, port } = yield* start();
+      const row = (address: string) => `  TCP  ${address}  0.0.0.0:0  LISTENING  ${pid}\r\n`;
+      const message = yield* refusal.pipe(
+        Effect.provideService(WindowsTcpListeners.NativeBinding, null),
+        Effect.provideService(ProcessRunner.ProcessRunner, {
+          run: ({ args }) =>
+            Effect.succeed({
+              stdout: args.includes("tcpv6") ? "" : row(`127.0.0.1:${port}`) + row("0.0.0.0:9"),
+              stderr: "",
+              code: ChildProcessSpawner.ExitCode(0),
+              timedOut: false,
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              stdoutInvalidUtf8: false,
+              stderrInvalidUtf8: false,
+            }),
+        }),
+      );
+      assert.include(message, "listening on an address other computers can reach");
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect(
+  "takes a process for the desktop server only when it starts that server's own files",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "t3-install-" }));
+      const executablePath = path.join(root, "JeonGu.exe");
+      const asar = path.join(root, "resources", "server.asar");
+      yield* fs.makeDirectory(path.dirname(asar));
+      yield* fs.writeFileString(executablePath, "");
+      yield* fs.writeFileString(asar, "");
+      const entry = path.join(asar, "apps", "server", "dist", "bin.mjs");
+      const cache = path.join(root, "resources", "app.asar", "compileCache.cjs");
+      const artifact = (...args: ReadonlyArray<string>) =>
+        resolveProcessQualificationTarget({ executablePath, args }).pipe(
+          Effect.map(({ artifactPath }) => artifactPath),
+        );
+      assert.strictEqual(yield* artifact("--require", cache, entry, "--bootstrap-fd", "3"), asar);
+      assert.strictEqual(yield* artifact(entry, "serve"), asar);
+      for (const args of [
+        [],
+        ["other.mjs", entry],
+        ["--import", cache, entry],
+        ["--require", path.join(root, "elsewhere.cjs"), entry],
+        ["--require", path.join(root, "resources", "..", "elsewhere.cjs"), entry],
+      ]) {
+        assert.strictEqual(yield* artifact(...args), executablePath, args.join(" "));
+      }
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(HostProcess.Platform, "win32"),
+      Effect.provide(NodeServices.layer),
+    ),
+);
