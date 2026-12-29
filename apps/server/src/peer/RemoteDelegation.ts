@@ -354,10 +354,9 @@ const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => undefined),
       );
       const there = link?.label ?? target.environmentId;
-      // A retry of an accepted task replays it as recorded, whatever the policy says now, but only
-      // where it was sent: the same key anywhere else would start new work unchecked.
-      const replaying = yield* threads.hasReceipt(commandId);
-      if (replaying) {
+      // A retry of an accepted task returns it as recorded, whatever the policy says now. It sends
+      // nothing: a new link to the same environment would take the same key for a new launch.
+      if (yield* threads.hasReceipt(commandId)) {
         const taskId = IdAllocator.derive.delegatedTaskNode({ commandId });
         const { task: recordedTask } = yield* readTask(scope.thread.threadId, taskId).pipe(
           Effect.mapError(
@@ -371,14 +370,14 @@ const make = Effect.gen(function* () {
             message: `This clientRequestId was already used, and not for a task in ${there}. Retry in the environment it was first sent to, or pass a new clientRequestId.`,
           });
         }
+        yield* followOne(scope.thread.threadId, taskId).pipe(Effect.forkIn(followers));
+        return { taskId };
       }
-      const policy = replaying
-        ? undefined
-        : yield* resolveDispatchPolicy(dispatchPolicyReader).pipe(
-            Effect.mapError(
-              (message) => new OrchestratorMcpFailure({ code: "invalid_request", message }),
-            ),
-          );
+      const policy = yield* resolveDispatchPolicy(dispatchPolicyReader).pipe(
+        Effect.mapError(
+          (message) => new OrchestratorMcpFailure({ code: "invalid_request", message }),
+        ),
+      );
       const readProvidersThere = (search?: string) =>
         forwarding
           .call(
@@ -400,14 +399,14 @@ const make = Effect.gen(function* () {
           ),
         );
       const readProviders = policy === undefined ? readProvidersThere : readProvidersForPolicy;
-      const providersThere = replaying ? undefined : yield* readProviders();
+      const providersThere = yield* readProviders();
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
       const inherited = parent.thread.modelSelection;
       const instanceId =
         target.driverKind === undefined
           ? (target.providerInstanceId ?? inherited.instanceId)
-          : yield* resolveRemoteInstance(providersThere ?? (yield* readProvidersThere()), {
+          : yield* resolveRemoteInstance(providersThere, {
               driverKind: target.driverKind,
               providerInstanceId: target.providerInstanceId,
               inheritedInstanceId: inherited.instanceId,
@@ -417,7 +416,7 @@ const make = Effect.gen(function* () {
       if (model === undefined) {
         const choices =
           providersThere
-            ?.find((candidate) => candidate.providerInstanceId === instanceId)
+            .find((candidate) => candidate.providerInstanceId === instanceId)
             ?.models.map((candidate) => candidate.id) ?? [];
         return yield* new OrchestratorMcpFailure({
           code: "target_required",
@@ -454,19 +453,17 @@ const make = Effect.gen(function* () {
         const provider = providers.find((candidate) => candidate.providerInstanceId === instanceId);
         return { provider, model: provider?.models.find((candidate) => candidate.id === model) };
       };
-      const listedThere = providersThere === undefined ? undefined : offeredThere(providersThere);
+      const listedThere = offeredThere(providersThere);
       // Search also covers legacy and long-tail ids, and exact aliases of hidden models.
       const searchedThere =
-        listedThere === undefined || listedThere.model !== undefined
-          ? undefined
-          : offeredThere(yield* readProviders(model));
-      const modelThere = listedThere?.model ?? searchedThere?.model;
-      const driverThere = (listedThere?.provider ?? searchedThere?.provider)?.driverKind;
+        listedThere.model !== undefined ? undefined : offeredThere(yield* readProviders(model));
+      const modelThere = listedThere.model ?? searchedThere?.model;
+      const driverThere = (listedThere.provider ?? searchedThere?.provider)?.driverKind;
       const matches = searchedThere?.provider?.models ?? [];
       const resolvedThere = modelThere ?? matches.find((candidate) => candidate.matchedAlias);
       const quota =
         resolvedThere?.quotaPoolState ??
-        (searchedThere?.provider ?? listedThere?.provider)?.quotaPoolState;
+        (searchedThere?.provider ?? listedThere.provider)?.quotaPoolState;
       if (quota === "out") {
         return yield* new OrchestratorMcpFailure({
           code: "provider_unavailable",
@@ -495,7 +492,7 @@ const make = Effect.gen(function* () {
         if (
           found.some((id) => policyRow(policy, driverThere, id) !== undefined || isRestricted(id))
         ) {
-          const listed = listedThere?.provider?.models.map((candidate) => candidate.id) ?? [];
+          const listed = listedThere.provider?.models.map((candidate) => candidate.id) ?? [];
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
             message: `${model} is not a model id that ${there} lists for ${instanceId}. Choices: ${(listed.length === 0 ? found : listed).join(", ")}.`,
@@ -630,46 +627,42 @@ const make = Effect.gen(function* () {
         ...(input.repositoryCheck && { repositoryCheck: true as const }),
         ...(launched.runId === null ? {} : { runId: launched.runId }),
       };
-      let recordedDispatch = decision.dispatch;
-      if (!replaying) {
-        const launchedModel = launched.modelSelection.model;
-        const reconciled = reconcileRemoteDispatch({
-          policy,
-          driver: driverThere,
-          canonicalModel,
-          dispatch: decision.dispatch,
-          launchedModel,
-          remoteModelResolved:
-            launchedModel === model
-              ? resolvedThere !== undefined
-              : [listedThere, searchedThere].some((result) =>
-                  result?.provider?.models.some((candidate) => candidate.id === launchedModel),
-                ),
-          launchedOptions: launched.modelSelection.options,
-        });
-        if (reconciled.kind === "mismatch") {
-          const stopped = yield* stopThere(
-            followScope(scope.thread, remoteChild),
-            remoteChild,
-            "stop",
-          ).pipe(
-            Effect.as(true),
-            Effect.catchCause((cause) =>
-              Effect.logWarning("remote-delegation.mismatch-stop-failed", {
-                parentThreadId: scope.thread.threadId,
-                cause,
-              }).pipe(Effect.as(false)),
-            ),
-          );
-          if (stopped && input.repositoryCheck && input.clientRequestId) {
-            yield* routes.refuse(scope.thread.threadId, input.clientRequestId, true);
-          }
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: reconciled.message,
-          });
+      const launchedModel = launched.modelSelection.model;
+      const reconciled = reconcileRemoteDispatch({
+        policy,
+        driver: driverThere,
+        canonicalModel,
+        dispatch: decision.dispatch,
+        launchedModel,
+        remoteModelResolved:
+          launchedModel === model
+            ? resolvedThere !== undefined
+            : [listedThere, searchedThere].some((result) =>
+                result?.provider?.models.some((candidate) => candidate.id === launchedModel),
+              ),
+        launchedOptions: launched.modelSelection.options,
+      });
+      if (reconciled.kind === "mismatch") {
+        const stopped = yield* stopThere(
+          followScope(scope.thread, remoteChild),
+          remoteChild,
+          "stop",
+        ).pipe(
+          Effect.as(true),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("remote-delegation.mismatch-stop-failed", {
+              parentThreadId: scope.thread.threadId,
+              cause,
+            }).pipe(Effect.as(false)),
+          ),
+        );
+        if (stopped && input.repositoryCheck && input.clientRequestId) {
+          yield* routes.refuse(scope.thread.threadId, input.clientRequestId, true);
         }
-        recordedDispatch = reconciled.dispatch;
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: reconciled.message,
+        });
       }
       const recorded = yield* threads
         .dispatch({
@@ -683,7 +676,7 @@ const make = Effect.gen(function* () {
           // The driver runs there; this side only labels the task with it.
           driver: ProviderDriverKind.make("remote"),
           modelSelection: launched.modelSelection,
-          dispatch: recordedDispatch,
+          dispatch: reconciled.dispatch,
           remoteChild,
           completionWake: input.mode === "wait" ? "settled_only" : "always",
         })
