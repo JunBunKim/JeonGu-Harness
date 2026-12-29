@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
+import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestConsole from "effect/testing/TestConsole";
@@ -46,7 +47,7 @@ interface OpenOptions {
   readonly standalone?: boolean;
   readonly tailscale?: (port: number) => TailscaleAnswer;
   /** Runs once the server's process exists. */
-  readonly onStart?: Effect.Effect<void>;
+  readonly onStart?: (server: ChildProcessSpawner.ChildProcessHandle) => Effect.Effect<void>;
 }
 
 /** Node stands in for a qualified `t3`: each server it is asked to start runs the stand-in. */
@@ -56,8 +57,10 @@ const makeFixture = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const hostEnv = yield* HostProcess.Environment;
   const program = yield* HostProcess.ExecutablePath;
+  const windows = yield* HostProcess.isWindows;
   const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "t3-open-" }));
   const repo = path.join(root, "repo");
+  const probes: Array<ChildProcess.StandardCommand> = [];
   yield* fs.makeDirectory(path.join(repo, "nested"), { recursive: true });
   yield* spawner.string(ChildProcess.make("git", ["init", "-q", repo]));
   const config = yield* ServerConfig.ServerConfig.pipe(
@@ -80,17 +83,19 @@ const makeFixture = Effect.gen(function* () {
       launchBrowser = () => Effect.void,
       standalone = true,
       tailscale = () => "missing",
-      onStart = Effect.void,
+      onStart = () => Effect.void,
     }: OpenOptions = {},
   ) =>
     openUntrustedRepo({ rawRepoPath: repo, openBrowser: true }).pipe(
+      withTailscale(
+        () => tailscale(servers.at(-1)?.port ?? 0),
+        (command) => probes.push(command),
+      ),
       Effect.provideService(
         ChildProcessSpawner.ChildProcessSpawner,
         ChildProcessSpawner.make((command) => {
           if (command._tag !== "StandardCommand" || !command.args.includes("--untrusted")) {
-            return withTailscale(spawner, () => tailscale(servers.at(-1)?.port ?? 0)).spawn(
-              command,
-            );
+            return spawner.spawn(command);
           }
           const port = Number(command.args[command.args.indexOf("--port") + 1]);
           const { env = {}, cwd = "" } = command.options;
@@ -106,7 +111,7 @@ const makeFixture = Effect.gen(function* () {
               Effect.tap(({ pid }) =>
                 Effect.sync(() => servers.push({ pid, port, env, home: path.dirname(cwd) })),
               ),
-              Effect.tap(() => onStart),
+              Effect.tap(onStart),
             );
         }),
       ),
@@ -118,7 +123,10 @@ const makeFixture = Effect.gen(function* () {
         GH_TOKEN: SECRET,
         GIT_SSH_COMMAND: SECRET,
         OPENAI_API_KEY: SECRET,
+        Path: undefined,
+        PATH: [path.join(repo, "nested"), hostEnv.PATH].join(windows ? ";" : ":"),
       }),
+      Effect.provideService(HostProcess.WorkingDirectory, repo),
       Effect.provideService(ServerConfig.ServerConfig, config),
       Effect.provide(
         Layer.merge(
@@ -141,16 +149,19 @@ const makeFixture = Effect.gen(function* () {
     }
     return message;
   });
-  return { fs, path, repo, config, receipt, receiptPath, standIn, servers, open, refusal };
+  return { fs, path, repo, config, receipt, receiptPath, standIn, servers, probes, open, refusal };
 });
 
 it.live("opens one repository in a clean server, then removes it all when stopped", () =>
   Effect.gen(function* () {
-    const { fs, repo, standIn, servers, open } = yield* makeFixture;
+    const { fs, path, repo, standIn, servers, probes, open } = yield* makeFixture;
     const opened = yield* Deferred.make<string>();
     const running = yield* open(
       {},
-      { launchBrowser: (url) => Effect.asVoid(Deferred.succeed(opened, url)) },
+      {
+        launchBrowser: (url) => Effect.asVoid(Deferred.succeed(opened, url)),
+        tailscale: () => ({ stdout: "null" }),
+      },
     ).pipe(Effect.forkScoped);
     const browserUrl = yield* Effect.raceFirst(
       Deferred.await(opened),
@@ -162,6 +173,12 @@ it.live("opens one repository in a clean server, then removes it all when stoppe
     assert.strictEqual((yield* standIn.registered)?.workspaceRoot, repo);
     assert.notInclude(JSON.stringify(server?.env), SECRET);
     assert.isTrue(isProcessAlive(server!.pid));
+    const [probe] = probes;
+    assert.strictEqual(probe?.options.cwd, path.join(server!.home, "home"));
+    assert.isTrue(path.isAbsolute(probe!.command));
+    assert.isNotTrue(probe?.options.extendEnv);
+    assert.notInclude(JSON.stringify(probe?.options.env), SECRET);
+    assert.notInclude(probe?.options.env?.PATH, repo);
 
     yield* Fiber.interrupt(running);
     assert.isFalse(isProcessAlive(server!.pid));
@@ -169,36 +186,49 @@ it.live("opens one repository in a clean server, then removes it all when stoppe
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
-it.live("keeps an opened server's unsaved work only when the server stops by itself", () =>
+it.live("keeps an opened server's unsaved work however the server stops by itself", () =>
   Effect.gen(function* () {
     const { fs, path, servers, open } = yield* makeFixture;
     const http = yield* HttpClient.HttpClient;
-    yield* open({}, { launchBrowser: (url) => http.get(`${url}/stop`).pipe(Effect.ignore) });
-    assert.lengthOf(servers, 1);
-    assert.isFalse(yield* fs.exists(servers[0]!.home));
-
-    const unsaved = () => path.join(servers[1]!.home, "t3-home", "worktrees", "unsaved.txt");
     yield* Effect.addFinalizer(() =>
-      Effect.ignore(fs.remove(servers[1]!.home, { recursive: true })),
+      Effect.forEach(servers, ({ home }) => Effect.ignore(fs.remove(home, { recursive: true }))),
     );
-    const { message } = yield* Effect.flip(
-      open(
-        {},
-        {
-          launchBrowser: () =>
-            fs
-              .makeDirectory(path.dirname(unsaved()), { recursive: true })
-              .pipe(
-                Effect.andThen(fs.writeFileString(unsaved(), "work")),
-                Effect.andThen(Effect.sync(() => process.kill(servers[1]!.pid, "SIGKILL"))),
-                Effect.orDie,
-              ),
-        },
-      ),
-    );
-    assert.include(message, "stopped by itself");
-    assert.include(message, servers[1]!.home);
-    assert.strictEqual(yield* fs.readFileString(unsaved()), "work");
+    let closeStdin: Effect.Effect<void> = Effect.void;
+    const stops: ReadonlyArray<readonly [string, (url: string) => Effect.Effect<void>]> = [
+      ["exits cleanly", (url) => Effect.ignore(http.get(`${url}/stop`))],
+      ["is killed", () => Effect.sync(() => process.kill(servers.at(-1)!.pid, "SIGKILL"))],
+      // What it sees when the launcher is killed. Nothing else may end its stdin.
+      ["loses its launcher", () => closeStdin],
+    ];
+    for (const [how, stop] of stops) {
+      const { message } = yield* Effect.flip(
+        open(
+          {},
+          {
+            onStart: ({ stdin }) =>
+              Effect.sync(() => {
+                closeStdin = Stream.empty.pipe(Stream.run(stdin), Effect.orDie);
+              }),
+            launchBrowser: (url) => {
+              const unsaved = path.join(servers.at(-1)!.home, "t3-home", "worktrees");
+              return fs
+                .makeDirectory(unsaved, { recursive: true })
+                .pipe(
+                  Effect.andThen(fs.writeFileString(path.join(unsaved, "unsaved.txt"), how)),
+                  Effect.orDie,
+                  Effect.andThen(stop(url)),
+                );
+            },
+          },
+        ),
+      );
+      const { home, pid } = servers.at(-1)!;
+      assert.include(message, "stopped by itself", how);
+      assert.include(message, home, how);
+      assert.isFalse(isProcessAlive(pid), how);
+      const unsaved = path.join(home, "t3-home", "worktrees", "unsaved.txt");
+      assert.strictEqual(yield* fs.readFileString(unsaved), how);
+    }
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
@@ -222,12 +252,13 @@ it.live("stops a server that fails its checks before it gets the repository or a
         "No passed build qualification",
         {
           // What `t3 security qualify --retest` writes when it begins.
-          onStart: fs
-            .writeFileString(
-              receiptPath,
-              JSON.stringify({ ...receipt, worktreeSkipVerified: false }),
-            )
-            .pipe(Effect.orDie),
+          onStart: () =>
+            fs
+              .writeFileString(
+                receiptPath,
+                JSON.stringify({ ...receipt, worktreeSkipVerified: false }),
+              )
+              .pipe(Effect.orDie),
         },
       ],
     ];

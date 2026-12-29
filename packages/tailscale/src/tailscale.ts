@@ -245,10 +245,18 @@ export const parseTailscaleStatus = (
     }),
   );
 
+/** One known CLI and all it gets from its caller, for checks that must not search PATH. */
+export interface TailscaleProgram {
+  readonly executable: string;
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+}
+
 const readTailscaleOutput = Effect.fn("tailscale.readTailscaleOutput")(function* (
   subcommand: "status" | "serve" | "debug",
   args: readonly string[],
   timeout: Duration.Duration = TAILSCALE_STATUS_TIMEOUT,
+  program?: TailscaleProgram,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const hostPlatform = yield* HostProcess.Platform;
@@ -258,7 +266,8 @@ const readTailscaleOutput = Effect.fn("tailscale.readTailscaleOutput")(function*
     subcommand,
     argumentCount: args.length,
   };
-  const command = ChildProcess.make(executable, [...args], {
+  const command = ChildProcess.make(program?.executable ?? executable, [...args], {
+    ...(program === undefined ? {} : { cwd: program.cwd, env: program.env, extendEnv: false }),
     forceKillAfter: TAILSCALE_KILL_GRACE,
   });
   return yield* Effect.gen(function* () {
@@ -678,11 +687,16 @@ export const parseTailscaleServeRoutesTo = (
 };
 
 /** The Serve routes that forward to the server bound at `target` on this machine. */
-export const readTailscaleServeRoutesTo = (target: {
-  readonly host: string;
-  readonly port: number;
-}) =>
-  readTailscaleOutput("serve", ["serve", "status", "--json"], TAILSCALE_SERVE_TIMEOUT).pipe(
+export const readTailscaleServeRoutesTo = (
+  target: { readonly host: string; readonly port: number },
+  program?: TailscaleProgram,
+) =>
+  readTailscaleOutput(
+    "serve",
+    ["serve", "status", "--json"],
+    TAILSCALE_SERVE_TIMEOUT,
+    program,
+  ).pipe(
     Effect.flatMap((status) => {
       const routes = parseTailscaleServeRoutesTo(status, target);
       return routes === undefined

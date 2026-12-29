@@ -50,7 +50,7 @@ export class ProcessInspectionError extends Schema.TaggedError<ProcessInspection
   }
 }
 
-type HostRead<A> = Effect.Effect<
+export type HostRead<A> = Effect.Effect<
   A,
   PlatformError.PlatformError | ProcessRunner.ProcessRunError,
   FileSystem.FileSystem | ProcessRunner.ProcessRunner
@@ -373,6 +373,45 @@ const NATIVE_READERS: Partial<Record<NodeJS.Platform, ProcessTreeReader>> = {
   linux: linuxTreeReader,
   darwin: macTreeReader,
 };
+
+/** The program name of every process on this host; null when the list might be incomplete. */
+export const readProcessNames: HostRead<ReadonlyArray<string> | null> = Effect.gen(function* () {
+  const platform = yield* HostProcess.Platform;
+  if (platform === "win32") {
+    const table = yield* WindowsProcessTable.readWindowsProcessTableNative();
+    return table?.map(({ name }) => name) ?? null;
+  }
+  if (platform === "darwin") {
+    const result = yield* (yield* ProcessRunner.ProcessRunner).run({
+      command: "/bin/ps",
+      args: ["-A", "-o", "comm="],
+      timeout: COMMAND_TIMEOUT,
+    });
+    // A path here, which can hold spaces.
+    const names = result.stdout.split("\n").flatMap((line) => line.trim().split("/").at(-1) || []);
+    return result.code !== 0 || names.length === 0 ? null : names;
+  }
+  if (platform !== "linux") return null;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const pids = (yield* fileSystem.readDirectory("/proc")).filter((name) => /^\d+$/.test(name));
+  // Without the first process, /proc is mounted to hide other users' processes.
+  if (!pids.includes("1")) return null;
+  const names = yield* Effect.forEach(
+    pids,
+    (pid) =>
+      fileSystem.readFileString(`/proc/${pid}/comm`).pipe(
+        Effect.map((name) => [name.trim()]),
+        // It exited after the folder was listed.
+        Effect.catch((error) =>
+          Effect.flatMap(fileSystem.exists(`/proc/${pid}`), (exists) =>
+            exists ? Effect.fail(error) : Effect.succeed([]),
+          ),
+        ),
+      ),
+    { concurrency: 16 },
+  );
+  return names.flat();
+});
 
 interface ProcessImage {
   readonly executablePath: string;

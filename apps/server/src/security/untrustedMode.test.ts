@@ -22,12 +22,17 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Runtime from "effect/Runtime";
+import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 
 import { runCliWith } from "../binCli.ts";
 import * as ServerConfig from "../config.ts";
 import { fixPath, PosixShellProbe, refreshWindowsPath } from "../os-jank.ts";
 import { providerHostEnvironment } from "../policy/managedProviders.ts";
+import { isProcessAlive } from "../serverRuntimeState.ts";
+import { awaitServerRuntimeState } from "./qualify.ts";
 import { resolveSafeGitExecutable, validateUntrustedRepoPath } from "./untrustedPath.ts";
 import {
   assertNoAmbientCredentials,
@@ -255,6 +260,58 @@ it.layer(NodeServices.layer)("enterUntrustedMode", (it) => {
       );
       assert.include(swapped.message, "Git commands would run");
     }),
+  );
+
+  it.effect("serves until the pipe its launcher holds ends", () =>
+    Effect.gen(function* () {
+      const { fs, path, root, repo, environment } = yield* makeFixture;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const net = yield* NetService.NetService;
+      const { SystemRoot } = yield* HostProcess.Environment;
+      const git = yield* resolveSafeGitExecutable(
+        environment.Path ?? environment.PATH ?? "",
+        yield* validateUntrustedRepoPath(repo),
+      );
+      const baseDir = path.join(root, "served");
+      const port = yield* net.reserveLoopbackPort("127.0.0.1");
+      const server = yield* spawner.spawn(
+        ChildProcess.make(
+          yield* HostProcess.ExecutablePath,
+          [
+            path.resolve(import.meta.dirname, "../bin.ts"),
+            "serve",
+            "--port",
+            String(port),
+            "--base-dir",
+            baseDir,
+            "--untrusted",
+            repo,
+          ],
+          {
+            cwd: root,
+            env: {
+              SystemRoot,
+              // Git alone: a server looks for agents on PATH and starts the ones it finds.
+              PATH: path.dirname(git),
+              HOME: root,
+              USERPROFILE: root,
+              T3CODE_UNTRUSTED_STOP_ON_STDIN_EOF: "1",
+            },
+            stdin: "pipe",
+            stdout: "ignore",
+            stderr: "ignore",
+          },
+        ),
+      );
+      const record = path.join(baseDir, "userdata", "server-runtime.json");
+      const { pid } = yield* awaitServerRuntimeState(server, record);
+      assert.isTrue(isProcessAlive(pid));
+      yield* Stream.empty.pipe(Stream.run(server.stdin));
+      yield* server.exitCode;
+      assert.isFalse(isProcessAlive(pid));
+      // A clean stop withdraws the record.
+      assert.isFalse(yield* fs.exists(record));
+    }).pipe(Effect.provide(NetService.layer), TestClock.withLive),
   );
 
   it.effect("starts only in a data folder nothing has used", () =>

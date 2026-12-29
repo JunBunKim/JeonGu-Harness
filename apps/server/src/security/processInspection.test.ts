@@ -523,6 +523,25 @@ it.effect("reads what a Linux process runs, from which AppImage and since when",
   }),
 );
 
+it.effect("names every process, or none when some could be hidden", () =>
+  Effect.gen(function* () {
+    const names = (layer: ReturnType<typeof host>) =>
+      ProcessInspection.readProcessNames.pipe(Effect.provide(layer));
+    const files = { "/proc/1/comm": "systemd\n", "/proc/7/comm": "tailscaled\n" };
+    expect(yield* names(host("linux", { files, fds: { "1": "", "7": "", self: "" } }))).toEqual([
+      "systemd",
+      "tailscaled",
+    ]);
+    // `hidepid` leaves out what other users run.
+    expect(yield* names(host("linux", { files, fds: { "7": "" } }))).toBe(null);
+
+    const mac = "/sbin/launchd\n/Applications/Tail scale.app/PlugIns/IPNExtension\n";
+    expect(yield* names(host("darwin", { run: () => mac }))).toEqual(["launchd", "IPNExtension"]);
+    expect(yield* names(host("darwin", { run: () => ["", 1] }))).toBe(null);
+    expect(yield* names(host("freebsd"))).toBe(null);
+  }),
+);
+
 it.live.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
   "inspects real Windows sockets and processes",
   () =>
@@ -559,5 +578,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
       expect(yield* scan((yield* spawnIdle({})).pid!)).toBe("passed");
       expect(yield* scan((yield* spawnIdle({ gh_token: "" })).pid!)).toBe("forbidden-variable");
       expect(yield* scan(999_999_999)).toBe("root-exited");
+      const names = yield* ProcessInspection.readProcessNames;
+      expect(names?.map((name) => name.toLowerCase())).toContain("node.exe");
     }).pipe(Effect.scoped, Effect.provide(host("win32"))),
 );

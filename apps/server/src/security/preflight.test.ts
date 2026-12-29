@@ -33,20 +33,18 @@ const layer = Layer.mergeAll(
   ProcessRunner.layer.pipe(Layer.provide(NodeServices.layer)),
 );
 
-/** A home that passes: a qualified copy of Node, standing in for `t3`, runs the server. */
-const makeHome = Effect.gen(function* () {
+/**
+ * A home that passes: Node, standing in for a qualified `t3`, runs the server. It is not a fresh
+ * copy, since macOS reports start times in whole seconds and could place one before its own file.
+ */
+const makeHome = Effect.fnUntraced(function* (options: { readonly program?: string } = {}) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const net = yield* NetService.NetService;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const hostEnv = yield* HostProcess.Environment;
   const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "t3-preflight-" }));
-  // The space makes Windows quote the program in its command line.
-  const program = path.join(root, "a build", (yield* HostProcess.isWindows) ? "t3.exe" : "t3");
-  yield* fs.makeDirectory(path.dirname(program));
-  yield* fs.copyFile(yield* HostProcess.ExecutablePath, program);
-  // Windows changes a program file's timestamp the first time it runs.
-  yield* spawner.string(ChildProcess.make(program, ["--version"]));
+  const program = options.program ?? (yield* HostProcess.ExecutablePath);
   const config = yield* ServerConfig.ServerConfig.pipe(
     Effect.provide(ServerConfig.layerTest(root, path.join(root, "home"))),
   );
@@ -59,10 +57,11 @@ const makeHome = Effect.gen(function* () {
   yield* writeJson(config.settingsPath, { worktreeSubmodules: "none" });
 
   let tailscale: TailscaleAnswer = "missing";
+  const probes: Array<ChildProcess.StandardCommand> = [];
   const preflight = runSecurityPreflight().pipe(
-    Effect.provideService(
-      ChildProcessSpawner.ChildProcessSpawner,
-      withTailscale(spawner, () => tailscale),
+    withTailscale(
+      () => tailscale,
+      (command) => probes.push(command),
     ),
     Effect.provideService(ServerConfig.ServerConfig, config),
     Effect.provide(ManagedPolicy.layerTest()),
@@ -75,6 +74,7 @@ const makeHome = Effect.gen(function* () {
     receiptPath,
     writeJson,
     preflight,
+    probes,
     setTailscale: (answer: TailscaleAnswer) => {
       tailscale = answer;
     },
@@ -98,7 +98,7 @@ const makeHome = Effect.gen(function* () {
 it.live("passes a safe server, and refuses each unsafe setting, record and receipt", () =>
   Effect.gen(function* () {
     const { fs, config, program, receipt, receiptPath, writeJson, preflight, refusal, start } =
-      yield* makeHome;
+      yield* makeHome();
     assert.include(yield* refusal, "No JeonGu server is running");
     const server = yield* start();
     const passed = yield* preflight;
@@ -153,8 +153,6 @@ it.live("passes a safe server, and refuses each unsafe setting, record and recei
         { managedPolicy: { source: "s", organization: "o", fingerprint: "other" } },
         "did not load the installed managed policy",
       ],
-      // This test runner is alive, but it is not the qualified program.
-      [{ pid: process.pid }, "The qualified build is"],
     ]);
     yield* refuses(receiptPath, [
       ["{", "No passed build qualification"],
@@ -165,15 +163,33 @@ it.live("passes a safe server, and refuses each unsafe setting, record and recei
     ]);
 
     assert.strictEqual((yield* preflight).pid, server.pid);
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.live("refuses a server older than its program, or running another one", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "t3-copy-" }));
+    // The space makes Windows quote the program in its command line.
+    const program = path.join(root, "a build", (yield* HostProcess.isWindows) ? "t3.exe" : "t3");
+    yield* fs.makeDirectory(path.dirname(program));
+    yield* fs.copyFile(yield* HostProcess.ExecutablePath, program);
     // Seconds since 1970, in the year 2096.
     yield* fs.utimes(program, 4_000_000_000, 4_000_000_000);
+    const { config, refusal, start, writeJson } = yield* makeHome({ program });
+    yield* start();
     assert.include(yield* refusal, "artifact newer than the running server");
+    // This test runner is alive, but it is not the qualified program.
+    const record = JSON.parse(yield* fs.readFileString(config.serverRuntimeStatePath));
+    yield* writeJson(config.serverRuntimeStatePath, { ...record, pid: process.pid });
+    assert.include(yield* refusal, "The qualified build is");
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 it.live("refuses a server without a listener, and one whose agent holds a credential", () =>
   Effect.gen(function* () {
-    const { refusal, start } = yield* makeHome;
+    const { refusal, start } = yield* makeHome();
     yield* Effect.scoped(start({ listens: false }).pipe(Effect.andThen(refusal))).pipe(
       // `lsof` on macOS cannot tell a process without listeners from one it failed to read.
       Effect.map((message) =>
@@ -191,7 +207,7 @@ it.live("refuses a server without a listener, and one whose agent holds a creden
 
 it.live("refuses a server that Tailscale forwards to, or may, whatever the server recorded", () =>
   Effect.gen(function* () {
-    const { preflight, refusal, setTailscale, start } = yield* makeHome;
+    const { preflight, refusal, setTailscale, start } = yield* makeHome();
     const { pid, port } = yield* start();
     for (const safe of [
       "missing",
@@ -212,6 +228,44 @@ it.live("refuses a server that Tailscale forwards to, or may, whatever the serve
       setTailscale(unclear);
       assert.include(yield* refusal, "Tailscale did not say", JSON.stringify(unclear));
     }
+    // Without its command, only the absence of its daemon shows that nothing forwards.
+    for (const daemon of ["tailscaled.exe", "IPNExtension", ".tailscaled-wrap"]) {
+      setTailscale({ runningWithoutCli: ["node", daemon] });
+      assert.include(yield* refusal, "Tailscale is running", daemon);
+    }
+    setTailscale({ runningWithoutCli: null });
+    assert.include(yield* refusal, "processes could not all be listed");
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.live("asks Tailscale without the caller's folder, PATH or secrets", () =>
+  Effect.gen(function* () {
+    const { fs, config, preflight, probes, setTailscale, start } = yield* makeHome();
+    const path = yield* Path.Path;
+    const hostEnv = yield* HostProcess.Environment;
+    const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "t3-caller-" }));
+    const [repo, tools] = [path.join(root, "repo"), path.join(root, "tools")];
+    const [work, planted] = [path.join(repo, "src"), path.join(repo, "bin")];
+    yield* Effect.forEach([path.join(repo, ".git"), work, planted, tools], (folder) =>
+      fs.makeDirectory(folder, { recursive: true }),
+    );
+    yield* start();
+    setTailscale({ stdout: "null" });
+    yield* preflight.pipe(
+      Effect.provideService(HostProcess.WorkingDirectory, work),
+      Effect.provideService(HostProcess.Environment, {
+        ...hostEnv,
+        Path: undefined,
+        PATH: [planted, ".", tools].join((yield* HostProcess.isWindows) ? ";" : ":"),
+        TS_AUTHKEY: "stand-in-secret",
+      }),
+    );
+    const [probe] = probes;
+    assert.strictEqual(probe?.options.cwd, config.stateDir);
+    assert.isTrue(path.isAbsolute(probe!.command));
+    assert.strictEqual(probe?.options.env?.PATH, tools);
+    assert.isNotTrue(probe?.options.extendEnv);
+    assert.notInclude(JSON.stringify(probe?.options.env), "stand-in-secret");
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
@@ -220,7 +274,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
   "checks every address the system lists, whatever the server recorded",
   () =>
     Effect.gen(function* () {
-      const { refusal, setTailscale, start } = yield* makeHome;
+      const { refusal, setTailscale, start } = yield* makeHome();
       const { pid, port } = yield* start();
       const refusalWith = (...addresses: ReadonlyArray<string>) =>
         refusal.pipe(

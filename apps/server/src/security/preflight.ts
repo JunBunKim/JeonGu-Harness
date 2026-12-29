@@ -1,7 +1,9 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { tailscaleServeOffArgs } from "@t3tools/tailscale";
+import { tailscaleServeOffArgs, type TailscaleProgram } from "@t3tools/tailscale";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
@@ -21,11 +23,14 @@ import {
   type TcpListener,
 } from "./processInspection.ts";
 import {
+  hostRuntimeEnvironment,
   isQualifiedInstallation,
   readQualificationReceipt,
   resolveProcessQualificationTarget,
   verifyQualificationReceipt,
 } from "./qualify.ts";
+import { TailscaleHost, tailscaleDaemonState } from "./tailscaleHost.ts";
+import { scrubPathForUntrusted, validateUntrustedRepoPath } from "./untrustedPath.ts";
 
 const CREDENTIAL_NAMES: ReadonlySet<string> = new Set(HostProcess.GIT_CREDENTIAL_ENV_NAMES);
 
@@ -65,11 +70,16 @@ const recordedExposure = ({
   return tailscaleServeEnabled === false ? null : "Tailscale Serve is on, or was not recorded";
 };
 
-/** `t3 pair --tailscale` can publish a running server, which its record does not show. */
-const refuseTailscaleRoutes = Effect.fn("preflight.refuseTailscaleRoutes")(function* ({
-  address,
-  port,
-}: TcpListener) {
+/** Where and with what a check may start a program: nothing in it may come from a repository. */
+export interface ProbeContext {
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+}
+
+const refuseTailscaleRoute = Effect.fn("preflight.refuseTailscaleRoute")(function* (
+  { address, port }: TcpListener,
+  program: TailscaleProgram,
+) {
   // Tailscale's config names an IPv4-mapped address by its IPv4 one.
   const [, high, low] = /^::ffff:([\da-f]+):([\da-f]+)$/.exec(address) ?? [];
   const host =
@@ -78,7 +88,7 @@ const refuseTailscaleRoutes = Effect.fn("preflight.refuseTailscaleRoutes")(funct
       : [high, low]
           .flatMap((group) => [Number.parseInt(group, 16) >> 8, Number.parseInt(group, 16) & 255])
           .join(".");
-  const [route] = yield* readActiveTailscaleRoutesTo({ host, port }).pipe(
+  const [route] = yield* readActiveTailscaleRoutesTo({ host, port }, program).pipe(
     Effect.mapError(
       (cause) =>
         new SecurityCheckError({
@@ -99,6 +109,29 @@ const refuseTailscaleRoutes = Effect.fn("preflight.refuseTailscaleRoutes")(funct
   });
 });
 
+/** `t3 pair --tailscale` can publish a running server, which its record does not show. */
+const refuseTailscaleRoutes = Effect.fn("preflight.refuseTailscaleRoutes")(function* (
+  listeners: ReadonlyArray<TcpListener>,
+  probe: ProbeContext,
+) {
+  const executable = yield* (yield* TailscaleHost).findCli(probe.env.PATH ?? "");
+  if (executable !== null) {
+    const program = { ...probe, executable };
+    return yield* Effect.forEach(listeners, (listener) => refuseTailscaleRoute(listener, program), {
+      discard: true,
+    });
+  }
+  // Routes outlive the CLI: the daemon keeps them and forwards on its own.
+  const daemon = yield* tailscaleDaemonState;
+  if (daemon === "absent") return;
+  return yield* new SecurityCheckError({
+    detail:
+      daemon === "running"
+        ? "Tailscale is running, but its `tailscale` command was not found, so it could not be asked whether it forwards to the server. Install the command in its usual place, or stop Tailscale."
+        : "The `tailscale` command was not found, and this computer's processes could not all be listed, so Tailscale may be forwarding to the server.",
+  });
+});
+
 /**
  * Fails unless the recorded server is the qualified build, answers only this computer, and holds no
  * Git credential in any of its processes. The operating system is asked about each, not the record.
@@ -106,6 +139,7 @@ const refuseTailscaleRoutes = Effect.fn("preflight.refuseTailscaleRoutes")(funct
 export const verifyRunningServer = Effect.fn("preflight.verifyRunningServer")(function* (
   runtime: PersistedServerRuntimeState,
   receipt: VerifiedReceipt,
+  probe: ProbeContext,
 ) {
   const { pid, port, serverVersion, managedPolicy } = runtime;
   const exposure = recordedExposure(runtime);
@@ -130,7 +164,7 @@ export const verifyRunningServer = Effect.fn("preflight.verifyRunningServer")(fu
   });
   const listeners = yield* queryPidTcpListeners(pid);
   yield* verifyLoopbackOnlyListeners({ pid, expectedPort: port, listeners });
-  yield* Effect.forEach(listeners, refuseTailscaleRoutes, { discard: true });
+  yield* refuseTailscaleRoutes(listeners, probe);
   const { processCount } = yield* scanProcessTreeForbiddenEnv({ rootPid: pid });
   if ((yield* readProcessImage(pid)).createTimeMs !== image.createTimeMs) {
     return yield* new SecurityCheckError({ detail: "The server restarted during the check." });
@@ -161,6 +195,28 @@ const verifySettings = Effect.fn("preflight.verifySettings")(function* () {
   }
 });
 
+/**
+ * The caller's PATH without anything from the outermost repository around its folder, which may be
+ * the one not trusted. Empty when that folder cannot be checked.
+ */
+const callerPath = Effect.fn("preflight.callerPath")(
+  function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const { PATH, Path: windowsPath, path: otherPath } = yield* HostProcess.Environment;
+    const folder = yield* HostProcess.WorkingDirectory;
+    let root = folder;
+    for (let above = folder; above !== path.dirname(above); above = path.dirname(above)) {
+      if (yield* fs.exists(path.join(above, ".git"))) root = above;
+    }
+    return yield* scrubPathForUntrusted(
+      PATH ?? windowsPath ?? otherPath ?? "",
+      yield* validateUntrustedRepoPath(root),
+    );
+  },
+  Effect.orElseSucceed(() => ""),
+);
+
 /** Checks the everyday server only. It never looks at a repository. */
 export const runSecurityPreflight = Effect.fn("preflight.run")(function* () {
   const { stateDir, serverRuntimeStatePath } = yield* ServerConfig.ServerConfig;
@@ -176,5 +232,8 @@ export const runSecurityPreflight = Effect.fn("preflight.run")(function* () {
       detail: "The server did not load the installed managed policy. Restart it.",
     });
   }
-  return yield* verifyRunningServer(runtime, yield* readQualificationReceipt(stateDir));
+  return yield* verifyRunningServer(runtime, yield* readQualificationReceipt(stateDir), {
+    cwd: stateDir,
+    env: { ...(yield* hostRuntimeEnvironment), PATH: yield* callerPath() },
+  });
 });

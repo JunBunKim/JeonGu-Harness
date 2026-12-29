@@ -5,6 +5,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import packageJson from "../../package.json" with { type: "json" };
+import { TailscaleHost } from "../security/tailscaleHost.ts";
 import {
   hashQualificationArtifact,
   QUALIFICATION_FIXTURE_DIGEST,
@@ -30,6 +31,9 @@ const behavior = JSON.parse(process.argv[2]);
 const flag = (name) => process.argv[process.argv.indexOf(name) + 1];
 const stateDir = path.join(flag("--base-dir"), "userdata");
 const port = Number(flag("--port"));
+if (process.env.T3CODE_UNTRUSTED_STOP_ON_STDIN_EOF === "1") {
+  process.stdin.on("end", () => process.exit(0)).resume();
+}
 if (behavior.exitCode !== undefined) process.exit(behavior.exitCode);
 const ready = () => {
   const now = new Date().toISOString();
@@ -67,9 +71,10 @@ else spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
 }).on("spawn", start);
 `;
 
-/** What the `tailscale` command prints and exits with, or "missing" when it is not installed. */
+/** What the `tailscale` command prints and exits with, or which programs run where it is missing. */
 export type TailscaleAnswer =
   | "missing"
+  | { readonly runningWithoutCli: ReadonlyArray<string> | null }
   | { readonly stdout?: string; readonly stderr?: string; readonly exitCode?: number };
 
 /** A Serve config whose HTTPS port 443 forwards to `port` on this computer. */
@@ -79,21 +84,52 @@ export const tailscaleServes = (port: number): TailscaleAnswer => ({
   }),
 });
 
-/** Runs every command for real but `tailscale`, whose answer must not depend on this computer. */
-export const withTailscale = (
-  spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
-  answer: () => TailscaleAnswer,
-) =>
-  ChildProcessSpawner.make((command) => {
-    if (command._tag !== "StandardCommand" || !/^tailscale(?:\.exe)?$/.test(command.command)) {
-      return spawner.spawn(command);
-    }
-    const said = answer();
-    if (said === "missing") return spawner.spawn(ChildProcess.make("t3-no-such-program", []));
-    const { stdout = "", stderr = "", exitCode = 0 } = said;
-    const script = `process.stdout.write(${JSON.stringify(stdout)});process.stderr.write(${JSON.stringify(stderr)});process.exitCode = ${exitCode};`;
-    return spawner.spawn(ChildProcess.make(process.execPath, ["-e", script], command.options));
-  });
+/**
+ * Runs `effect` with every command real but `tailscale`, whose answer must not depend on this
+ * computer. `onProbe` gets what it was started with.
+ */
+export const withTailscale =
+  (
+    answer: () => TailscaleAnswer,
+    onProbe: (command: ChildProcess.StandardCommand) => void = () => {},
+  ) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const cli = (yield* Path.Path).resolve("stand-in", "tailscale");
+      const said = () => {
+        const given = answer();
+        return given === "missing" ? { runningWithoutCli: [] } : given;
+      };
+      return yield* effect.pipe(
+        Effect.provideService(TailscaleHost, {
+          findCli: () => Effect.sync(() => ("runningWithoutCli" in said() ? null : cli)),
+          processNames: Effect.sync(() => {
+            const given = said();
+            return "runningWithoutCli" in given ? given.runningWithoutCli : ["tailscaled"];
+          }),
+        }),
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make((command) => {
+            const given = said();
+            if (
+              command._tag !== "StandardCommand" ||
+              !/(?:^|[\\/])tailscale(?:\.exe)?$/i.test(command.command) ||
+              "runningWithoutCli" in given
+            ) {
+              return spawner.spawn(command);
+            }
+            onProbe(command);
+            const { stdout = "", stderr = "", exitCode = 0 } = given;
+            const script = `process.stdout.write(${JSON.stringify(stdout)});process.stderr.write(${JSON.stringify(stderr)});process.exitCode = ${exitCode};`;
+            return spawner.spawn(
+              ChildProcess.make(process.execPath, ["-e", script], command.options),
+            );
+          }),
+        ),
+      );
+    });
 
 /** Writes a program that acts as a server and tells what it was asked to do, in a new folder. */
 export const makeStandInServer = Effect.gen(function* () {

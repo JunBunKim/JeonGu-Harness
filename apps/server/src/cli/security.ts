@@ -141,7 +141,7 @@ const openCommand = Command.make("open", {
           import("../process/externalLauncher.ts"),
         ]),
       );
-      yield* openUntrustedRepo({ rawRepoPath: path, openBrowser: !noOpen }).pipe(
+      return yield* openUntrustedRepo({ rawRepoPath: path, openBrowser: !noOpen }).pipe(
         Effect.provide(Layer.merge(everydayServerLayer(baseDir), ExternalLauncher.layer)),
         Effect.provideService(References.MinimumLogLevel, "Warn"),
         Effect.mapError(userError),

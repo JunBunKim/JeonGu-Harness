@@ -1,3 +1,6 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The launcher's end is an event of process.stdin.
+import type * as NodeStream from "node:stream";
+
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -6,6 +9,9 @@ const DEFAULT_POLL_INTERVAL = Duration.seconds(2);
 // The desktop's SIGTERM grace before it escalates to SIGKILL; a lost launcher cannot escalate.
 const DEFAULT_SHUTDOWN_GRACE = Duration.seconds(5);
 
+/** `t3 security open` sets this to 1 on its server, whose stdin it holds open for as long as it runs. */
+export const UNTRUSTED_STDIN_MARKER = "T3CODE_UNTRUSTED_STOP_ON_STDIN_EOF";
+
 // Capture before config and bootstrap reads to detect launcher loss during startup.
 const startupParentPid = process.ppid;
 
@@ -13,7 +19,22 @@ interface LauncherWatchOptions {
   readonly launcherPid?: number;
   readonly getParentPid?: () => number;
   readonly interval?: Duration.Input;
+  /** A pipe only the launcher writes to, so it ends when the launcher does, on every platform. */
+  readonly stdin?: NodeStream.Readable | undefined;
 }
+
+const awaitEnd = (stream: NodeStream.Readable) =>
+  Effect.callback<void>((resume) => {
+    const ended = () => resume(Effect.void);
+    const events = ["end", "close", "error"] as const;
+    for (const event of events) stream.once(event, ended);
+    // A stream reports its end only while it is read.
+    stream.resume();
+    if (stream.readableEnded || stream.destroyed) ended();
+    return Effect.sync(() => {
+      for (const event of events) stream.removeListener(event, ended);
+    });
+  });
 
 /**
  * Any parent change signals launcher loss, including adoption by a Linux subreaper;
@@ -27,17 +48,23 @@ const awaitLauncherLoss = Effect.fn("launcherWatch.awaitLauncherLoss")(function*
   const launcherPid = options?.launcherPid ?? startupParentPid;
   const getParentPid = options?.getParentPid ?? (() => process.ppid);
   const interval = options?.interval ?? DEFAULT_POLL_INTERVAL;
-  if (platform === "win32" || launcherPid <= 1) return yield* Effect.never;
+  const stdinEnd =
+    options?.stdin === undefined
+      ? Effect.never
+      : awaitEnd(options.stdin).pipe(
+          Effect.andThen(Effect.logWarning("launcher is gone; shutting down the backend")),
+        );
+  if (platform === "win32" || launcherPid <= 1) return yield* stdinEnd;
   const poll: Effect.Effect<void> = Effect.suspend(() => {
     const parentPid = getParentPid();
     return parentPid === launcherPid
       ? Effect.flatMap(Effect.sleep(interval), () => poll)
-      : Effect.logWarning("desktop launcher is gone; shutting down the backend", {
+      : Effect.logWarning("launcher is gone; shutting down the backend", {
           launcherPid,
           parentPid,
         });
   });
-  return yield* poll;
+  return yield* Effect.raceFirst(poll, stdinEnd);
 });
 
 /**

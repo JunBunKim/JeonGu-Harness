@@ -18,6 +18,7 @@ import packageJson from "../../package.json" with { type: "json" };
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { serverClient } from "../cli/runningServer.ts";
 import * as ServerConfig from "../config.ts";
+import { UNTRUSTED_STDIN_MARKER } from "../launcherWatch.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
 import { requireQualifiedArtifact, SecurityCheckError, verifyRunningServer } from "./preflight.ts";
@@ -72,8 +73,8 @@ const registerRepository = Effect.fn("openUntrusted.registerRepository")(
 /**
  * Opens one repository in a server of its own, and returns once that server stops. Nothing starts
  * before the repository and this build pass, and the repository is added and the link printed only
- * after the running server passes too. Leaving the scope stops the server and removes its home,
- * which is kept only when an opened server stops by itself and may hold unsaved work.
+ * after the running server passes too. Interrupting this stops the server and removes its home. Once
+ * opened, a server that ends any other way, however cleanly, may hold unsaved work, so that is kept.
  */
 export const openUntrustedRepo = Effect.fn("openUntrusted.open")(function* (input: {
   readonly rawRepoPath: string;
@@ -86,8 +87,11 @@ export const openUntrustedRepo = Effect.fn("openUntrusted.open")(function* (inpu
   const everyday = yield* ServerConfig.ServerConfig;
   const hostEnv = yield* HostProcess.Environment;
 
-  let holdsWork = false;
-  const runDir = yield* fs.realPath(yield* makeIsolatedRunDir("t3-untrusted-", () => holdsWork));
+  let opened = false;
+  let launcherStopping = false;
+  const runDir = yield* fs.realPath(
+    yield* makeIsolatedRunDir("t3-untrusted-", () => opened && !launcherStopping),
+  );
   const audit = yield* auditUntrustedRepo({
     rawRepoPath: input.rawRepoPath,
     rawPath: hostEnv.PATH ?? hostEnv.Path ?? hostEnv.path ?? "",
@@ -137,8 +141,10 @@ export const openUntrustedRepo = Effect.fn("openUntrusted.open")(function* (inpu
           ...audit.gitEnv,
           ...HostProcess.UNTRUSTED_FORCED_ENVIRONMENT,
           PATH: audit.path,
+          [UNTRUSTED_STDIN_MARKER]: "1",
         },
-        stdin: "ignore",
+        // Never written to. It ends however this process does, which stops the server.
+        stdin: "pipe",
         // `serve` prints a sign-in link of its own, before the checks below.
         stdout: "ignore",
         stderr: "ignore",
@@ -164,7 +170,9 @@ export const openUntrustedRepo = Effect.fn("openUntrusted.open")(function* (inpu
   }
   // Read again: `t3 security qualify --retest` may have withdrawn the receipt since.
   const { serverVersion } = yield* readQualificationReceipt(everyday.stateDir).pipe(
-    Effect.flatMap((current) => verifyRunningServer(runtime, current)),
+    Effect.flatMap((current) =>
+      verifyRunningServer(runtime, current, { cwd: home, env: { ...env, PATH: audit.path } }),
+    ),
     // A new server runs short commands to find its agents, which can outlast the scan's passes.
     Effect.retry({
       while: (error) => error._tag === "ProcessInspectionError" && error.reason === "tree-changing",
@@ -185,27 +193,31 @@ export const openUntrustedRepo = Effect.fn("openUntrusted.open")(function* (inpu
   const { devAuthToken: _, ...shared } = everyday;
   const config = { ...shared, ...paths, baseDir, devUrl: undefined, host: "127.0.0.1", port };
   const pairingUrl = yield* registerRepository(config, origin, audit.repoRoot);
-  yield* Console.log(
-    [
-      `Opened ${audit.repoRoot} in an isolated JeonGu ${serverVersion}. Only this computer can reach it.`,
-      `  Pairing URL, for one use: ${pairingUrl}`,
-      "Its home is new and empty, so sign in to your agents there.",
-      "Press Ctrl+C to stop it. That deletes its threads, sign-ins and worktrees, so commit what you want to keep.",
-    ].join("\n"),
-  );
-  if (input.openBrowser) {
-    const launcher = yield* ExternalLauncher.ExternalLauncher;
-    // Without the token: other accounts on this computer can read a browser's command line.
-    yield* launcher.launchBrowser(origin).pipe(Effect.ignore);
-  }
-
-  // A server that a signal killed has no exit code.
-  const exitCode = yield* server.exitCode.pipe(Effect.orElseSucceed(() => "none"));
-  // 130 is Ctrl+C, which a terminal sends to the server too.
-  if (exitCode !== 0 && exitCode !== 130) {
-    holdsWork = true;
+  return yield* Effect.gen(function* () {
+    opened = true;
+    yield* Console.log(
+      [
+        `Opened ${audit.repoRoot} in an isolated JeonGu ${serverVersion}. Only this computer can reach it.`,
+        `  Pairing URL, for one use: ${pairingUrl}`,
+        "Its home is new and empty, so sign in to your agents there.",
+        "Press Ctrl+C to stop it. That deletes its threads, sign-ins and worktrees, so commit what you want to keep.",
+      ].join("\n"),
+    );
+    if (input.openBrowser) {
+      const launcher = yield* ExternalLauncher.ExternalLauncher;
+      // Without the token: other accounts on this computer can read a browser's command line.
+      yield* launcher.launchBrowser(origin).pipe(Effect.ignore);
+    }
+    // A server that a signal killed has no exit code, and one that was asked to stop exits with 0.
+    const exitCode = yield* server.exitCode.pipe(Effect.orElseSucceed(() => "none"));
     return yield* new SecurityCheckError({
       detail: `The isolated server stopped by itself (exit code ${exitCode}). Its threads and worktrees are kept in ${runDir}. Copy out what you need, then delete that folder: it also holds the sign-ins.`,
     });
-  }
+  }).pipe(
+    Effect.onInterrupt(() =>
+      Effect.sync(() => {
+        launcherStopping = true;
+      }),
+    ),
+  );
 }, Effect.scoped);

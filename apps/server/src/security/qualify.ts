@@ -452,6 +452,14 @@ const WINDOWS_ENV_KEYS =
     " ",
   );
 
+/** What any program needs from this host to run, without PATH. */
+export const hostRuntimeEnvironment = Effect.gen(function* () {
+  const hostEnv = yield* HostProcess.Environment;
+  return (yield* HostProcess.isWindows)
+    ? Object.fromEntries(WINDOWS_ENV_KEYS.map((key) => [key, hostEnv[key]]))
+    : {};
+});
+
 /**
  * A new temporary folder that is removed with the scope, after anything started in it since, unless
  * `keep` then answers true.
@@ -483,7 +491,6 @@ export const prepareIsolatedHome = Effect.fn("qualify.prepareIsolatedHome")(func
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const hostEnv = yield* HostProcess.Environment;
   const home = path.join(runDir, "home");
   const baseDir = path.join(runDir, "t3-home");
   const temp = path.join(runDir, "tmp");
@@ -493,9 +500,7 @@ export const prepareIsolatedHome = Effect.fn("qualify.prepareIsolatedHome")(func
     fs.makeDirectory(directory, { recursive: true }),
   );
   const env = {
-    ...((yield* HostProcess.isWindows)
-      ? Object.fromEntries(WINDOWS_ENV_KEYS.map((key) => [key, hostEnv[key]]))
-      : undefined),
+    ...(yield* hostRuntimeEnvironment),
     HOME: home,
     USERPROFILE: home,
     APPDATA: appData,

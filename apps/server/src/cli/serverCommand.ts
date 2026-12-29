@@ -12,7 +12,7 @@ import * as CliError from "effect/cli/CliError";
 
 import { awaitServiceLauncherStop } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
-import { stopOnLauncherLoss } from "../launcherWatch.ts";
+import { stopOnLauncherLoss, UNTRUSTED_STDIN_MARKER } from "../launcherWatch.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { runServer } from "../serverStartup.ts";
 import * as AutomaticPort from "./automaticPort.ts";
@@ -53,6 +53,10 @@ const runServerCommand = Effect.fnUntraced(function* (
       ? undefined
       : yield* Effect.promise(() => import("../security/untrustedMode.ts"));
   if (UntrustedMode !== undefined) yield* UntrustedMode.assertNoAmbientCredentials;
+  const environment = yield* HostProcess.Environment;
+  const stopsWithStdin = environment[UNTRUSTED_STDIN_MARKER] === "1";
+  // It describes this process's stdin only, not that of anything started from here.
+  delete environment[UNTRUSTED_STDIN_MARKER];
   const platform = yield* HostProcess.Platform;
   // Before config resolution, which claims a port and creates directories. serverStartup.ts loads
   // the application later, while the login shell runs. Windows has no login shell to wait for, and
@@ -93,7 +97,10 @@ const runServerCommand = Effect.fnUntraced(function* (
   const run =
     config.untrustedRepoPath === null
       ? launched
-      : Effect.provideService(launched, ConfigProvider.ConfigProvider, ConfigProvider.fromEnv());
+      : stopOnLauncherLoss(
+          Effect.provideService(launched, ConfigProvider.ConfigProvider, ConfigProvider.fromEnv()),
+          { stdin: stopsWithStdin ? process.stdin : undefined },
+        );
   if (config.mode !== "desktop" || config.desktopBootstrapToken === undefined) return yield* run;
   return yield* stopOnLauncherLoss(run).pipe(
     Effect.catchTags({

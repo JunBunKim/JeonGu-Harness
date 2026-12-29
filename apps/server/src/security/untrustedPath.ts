@@ -270,21 +270,32 @@ export const scrubPathForUntrusted = Effect.fn("untrustedPath.scrubPath")(functi
   return folders.filter((folder) => folder !== null).join(path.delimiter);
 });
 
-/** Finds `git` on the scrubbed PATH, skipping links, and fails when no safe one exists. */
-export const resolveSafeGitExecutable = Effect.fn("untrustedPath.resolveGit")(function* (
-  rawPath: string,
-  repoRoot: UntrustedRepoPath,
+/** The first `name` in a scrubbed PATH that is a program and not a link, or null. */
+export const findSafeExecutable = Effect.fn("untrustedPath.findExecutable")(function* (
+  scrubbedPath: string,
+  name: string,
 ) {
   const windows = yield* HostProcess.isWindows;
   const path = hostPath(windows);
-  const scrubbed = yield* scrubPathForUntrusted(rawPath, repoRoot);
-  for (const folder of scrubbed.split(path.delimiter).filter(Boolean)) {
-    const candidate = path.join(folder, windows ? "git.exe" : "git");
+  for (const folder of scrubbedPath.split(path.delimiter).filter(Boolean)) {
+    const candidate = path.join(folder, windows ? `${name}.exe` : name);
     const executable = yield* inspectLocalPath(candidate, "file").pipe(
       Effect.tap((file) => readDisk(file, () => NodeFSP.access(file, NodeFSP.constants.X_OK))),
       Effect.orElseSucceed(() => null),
     );
     if (executable !== null) return executable;
   }
-  return yield* refuse("git-not-found", "git");
+  return null;
+});
+
+/** Finds `git` on the scrubbed PATH, skipping links, and fails when no safe one exists. */
+export const resolveSafeGitExecutable = Effect.fn("untrustedPath.resolveGit")(function* (
+  rawPath: string,
+  repoRoot: UntrustedRepoPath,
+) {
+  const executable = yield* findSafeExecutable(
+    yield* scrubPathForUntrusted(rawPath, repoRoot),
+    "git",
+  );
+  return executable ?? (yield* refuse("git-not-found", "git"));
 });

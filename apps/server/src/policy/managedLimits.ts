@@ -12,6 +12,7 @@ import {
   readTailscaleServeRoutesTo,
   tailscaleServeOffArgs,
   readTailscaleStatus,
+  type TailscaleProgram,
   type TailscaleServeRoute,
   type TailscaleStderrDiagnostic,
 } from "@t3tools/tailscale";
@@ -101,18 +102,15 @@ const NOTHING_TO_CLOSE: ReadonlySet<TailscaleStderrDiagnostic | undefined> = new
 ]);
 
 /**
- * The Tailscale Serve routes that forward to `target` right now. Without the CLI, or with Tailscale
- * down or logged out, nothing forwards. Any other failure stays one, since a route may be up.
+ * The Tailscale Serve routes that forward to `target` right now: none while Tailscale is down or
+ * logged out. Any other failure stays one, a missing CLI included, since a route may be up.
  */
-export const readActiveTailscaleRoutesTo = (target: {
-  readonly host: string;
-  readonly port: number;
-}) =>
-  readTailscaleServeRoutesTo(target).pipe(
+export const readActiveTailscaleRoutesTo = (
+  target: { readonly host: string; readonly port: number },
+  program?: TailscaleProgram,
+) =>
+  readTailscaleServeRoutesTo(target, program).pipe(
     Effect.catchTags({
-      // Only a CLI that is not there; one that will not run might still front a daemon.
-      TailscaleCommandSpawnError: (error) =>
-        isMissingCli(error.cause) ? Effect.succeed(NOTHING_FORWARDED) : Effect.fail(error),
       TailscaleCommandExitError: (error) =>
         NOTHING_TO_CLOSE.has(error.stderrDiagnostic)
           ? Effect.succeed(NOTHING_FORWARDED)
@@ -124,7 +122,7 @@ export const readActiveTailscaleRoutesTo = (target: {
  * Turns off the Tailscale Serve routes that forward to the server at `target`, such as one
  * `t3 pair --tailscale` left from before the policy, and keeps every other route. Runs before the
  * server binds, and fails unless a fresh read shows no route here, since `off` can exit 0 and
- * leave it.
+ * leave it. Without the CLI, nothing is taken to forward.
  */
 export const closeTailscaleServeTo = Effect.fn("managedLimits.closeTailscaleServeTo")(function* (
   policy: PolicyDocument,
@@ -140,6 +138,11 @@ export const closeTailscaleServeTo = Effect.fn("managedLimits.closeTailscaleServ
     );
   }
   const readRoutes = readActiveTailscaleRoutesTo(target).pipe(
+    Effect.catchTags({
+      // Only a CLI that is not there; one that will not run might still front a daemon.
+      TailscaleCommandSpawnError: (error) =>
+        isMissingCli(error.cause) ? Effect.succeed(NOTHING_FORWARDED) : Effect.fail(error),
+    }),
     // Tailscale errors carry only labelled diagnostics, never raw stderr, so they are safe to log.
     Effect.tapError((cause) =>
       Effect.logWarning("Tailscale Serve could not be checked", { cause }),
