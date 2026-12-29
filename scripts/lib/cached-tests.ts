@@ -22,7 +22,9 @@ interface TaskRunSummary {
     command: string;
     result: {
       CacheHit?: { source: string; saved_duration_ms: number };
-      Spawned?: { outcome: { Success?: { NotUpdated?: unknown } } };
+      Spawned?: {
+        outcome: { Success?: { NotUpdated?: unknown }; Failed?: { exit_code: number } };
+      };
     };
   }>;
 }
@@ -34,6 +36,16 @@ const includeMarker = "T3_CACHED_TEST_INCLUDE";
 
 /** Names the folder where a test run leaves its records for check:changed. */
 export const testResultsDirectory = "T3_TEST_RESULTS";
+
+/** A test run outlives the command that started it when that command is killed. */
+export function orphanedRunErrors() {
+  try {
+    process.kill(process.ppid, 0);
+    return [];
+  } catch {
+    return ["The command that started this run was stopped before it ended."];
+  }
+}
 
 /** The literal `test.include` for a generated cached test command, or undefined for any other run. */
 export async function cachedTestInclude(

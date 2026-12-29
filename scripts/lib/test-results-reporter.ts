@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import type { Reporter, SerializedError, TestModule, TestRunEndReason } from "vite-plus/test/node";
 
-import { testResultsDirectory } from "./cached-tests.ts";
+import { orphanedRunErrors, testResultsDirectory } from "./cached-tests.ts";
 import type { TestRunRecord } from "./known-failures.ts";
 
 const root = NodePath.resolve(import.meta.dirname, "../..");
@@ -104,6 +104,9 @@ function describeModule(module: TestModule) {
   };
 }
 
+// Vitest sets its exit code before onTestRunEnd, so any other code at the end is a later error.
+const TESTS_FAILED = 99;
+
 /** Records every test's result and error for check:changed, which Vitest's JSON reporter leaves out for hooks, crashes and causes. */
 export default class TestResultsReporter implements Reporter {
   onTestRunEnd(
@@ -113,18 +116,23 @@ export default class TestResultsReporter implements Reporter {
   ) {
     const record: Omit<TestRunRecord, "exitCode"> = {
       files: modules.map(describeModule),
-      passed: [],
       errors: [
         ...unhandled.map((error) => describeError(error, "").join("\n")),
         ...(reason === "interrupted" ? ["The run was interrupted."] : []),
       ],
     };
+    if (process.exitCode === 1) process.exitCode = TESTS_FAILED;
     // Written last, so a process that dies early leaves no record and its files count as missing.
-    process.once("exit", (exitCode) => {
+    process.once("exit", (code) => {
+      const exitCode = code === TESTS_FAILED ? 1 : code;
+      process.exitCode = exitCode;
+      const errors = [...record.errors, ...orphanedRunErrors()];
+      if (exitCode === code && code !== 0)
+        errors.push(`Vitest failed after its tests ended, with exit code ${code}.`);
       const name = `${NodeCrypto.randomUUID()}.json`;
       NodeFS.writeFileSync(
         NodePath.join(process.env[testResultsDirectory]!, name),
-        JSON.stringify({ ...record, exitCode } satisfies TestRunRecord),
+        JSON.stringify({ ...record, errors, exitCode } satisfies TestRunRecord),
       );
     });
   }

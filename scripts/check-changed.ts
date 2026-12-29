@@ -300,9 +300,6 @@ export const changedInputs = (before: InputCategoryDigests, after: InputCategory
     return files.length > 0 ? [{ label: INPUT_CATEGORY_LABELS[category], files }] : [];
   });
 
-// The astro check step writes these itself, so the first run in a new checkout creates them.
-const writtenByCheck = /(^|\/)\.astro\//;
-
 // Pathspecs don't stop git from walking an ignored directory, and on Windows it follows pnpm's
 // junctions in node_modules until MAX_PATH. `--directory` lists one without entering it.
 export const ignoredCheckInputs = Effect.fn("checkChanged.ignoredCheckInputs")(function* (
@@ -595,9 +592,13 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
           stdout && stderr
             ? `${stdout}${stdout.endsWith("\n") ? "" : "\n"}${stderr}`
             : stdout || stderr;
-        return { ok: exitCode === 0, output };
+        return { ok: exitCode === 0, exitCode: Number(exitCode), output };
       }),
-    ).pipe(Effect.catch((error) => Effect.succeed({ ok: false, output: error.message })));
+    ).pipe(
+      Effect.catch((error) =>
+        Effect.succeed({ ok: false, exitCode: undefined, output: error.message }),
+      ),
+    );
   const command = (name: string, args: ReadonlyArray<string>) => ({ name, run: vp(args) });
 
   // Format changed files before taking the cache baseline and building the check plan so any
@@ -643,11 +644,14 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     if (!knownFailures) return { ...command(name, args), serial: true };
     const run = Effect.gen(function* () {
       const results = yield* fs.makeTempDirectoryScoped({ prefix: "t3-test-results-" });
-      const { ok, output } = yield* vp(args, root, { [testResultsDirectory]: results });
+      const { exitCode, output } = yield* vp(args, root, { [testResultsDirectory]: results });
       const records = yield* Effect.forEach(yield* fs.readDirectory(results), (file) =>
         fs.readFileString(path.join(results, file)).pipe(Effect.flatMap(decodeTestRunRecord)),
       );
-      const { met, idle, report } = judgeTests(knownFailures, picked, records, ok);
+      const { met, idle, report } = judgeTests(knownFailures, picked, records, {
+        exitCode,
+        cached: args.includes("test:cached"),
+      });
       metFailures.push(...met);
       idleFailures.push(...idle);
       return report ? { ok: false, output: `${output}\n${report}` } : { ok: true, output };
@@ -1093,7 +1097,12 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const after = yield* inputSnapshot;
   const changed = changedInputs(snapshot.categories, after.categories);
   if (changed.length > 0) {
-    const edited = changed.some(({ files }) => files.some((file) => !writtenByCheck.test(file)));
+    // The astro check step creates these in a new checkout, and Git ignores them.
+    const createdByAstro = (file: string) =>
+      affected.includes("@t3tools/marketing") &&
+      file.startsWith("apps/marketing/.astro/") &&
+      !Object.values(snapshot.categories).some((before) => file in before);
+    const edited = changed.some(({ files }) => files.some((file) => !createdByAstro(file)));
     const names = changed.map(({ label, files }) => `${label} (${files.join(", ")})`).join(", ");
     yield* Console.log(
       `  ${edited ? "FAIL: this result covers no single version" : "pass not cached"}: ${names} changed during the run`,

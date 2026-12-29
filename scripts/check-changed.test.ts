@@ -232,6 +232,7 @@ function launcherFixture() {
   write("package.json", JSON.stringify({ type: "module" }));
   write("packages/example/package.json", JSON.stringify({ name: "example" }));
   write("packages/web/package.json", JSON.stringify({ name: "@t3tools/web" }));
+  write("packages/marketing/package.json", JSON.stringify({ name: "@t3tools/marketing" }));
   const source = "packages/example/space & (draft) %PATH% ! 研究.ts";
   write(source, "export const value = 1;\n");
   write(
@@ -268,6 +269,12 @@ function launcherFixture() {
       console.error('fixture stderr: ' + args[0]);
     }
     if (process.env.COMPILER_TOTALS && args.includes('-t')) console.log(process.env.COMPILER_TOTALS);
+    if (process.env.TEST_RECORDS && args.includes('test:cached')) {
+      for (const [index, record] of JSON.parse(process.env.TEST_RECORDS).entries()) {
+        fs.writeFileSync(path.join(process.env.T3_TEST_RESULTS, index + '.json'), JSON.stringify(record));
+      }
+      process.exit(Number(process.env.TEST_EXIT));
+    }
     process.exit(args[0] === process.env.FAIL_STEP ? 23 : 0);
   `,
   );
@@ -510,38 +517,76 @@ it("accepts a known failure only with its listed error, and only when everything
   const test = { name: "links", state: "failed" as const, error };
   const judge = (
     tests: TestRunRecord["files"][number]["tests"],
-    record: Partial<TestRunRecord> = {},
-    broken: ReadonlyArray<string> = [],
+    {
+      broken = [] as Array<string>,
+      errors = [] as Array<string>,
+      passed = ["b.test.ts"],
+      failed = [file],
+      fileExit = 1,
+      exitCode = 1,
+    } = {},
   ) =>
     judgeTests(
       [listed, { ...listed, file: "not-picked.test.ts" }],
       [file, "b.test.ts"],
       [
-        {
-          files: [{ file, tests, broken }],
-          passed: ["b.test.ts"],
-          errors: [],
-          exitCode: 1,
-          ...record,
-        },
+        { files: [{ file, tests, broken }], errors, exitCode: fileExit },
+        { files: [], cached: { passed, failed }, errors: [], exitCode },
       ],
-      false,
+      { exitCode, cached: true },
     ).report;
 
   expect(judge([test])).toBeUndefined();
+  const passing = { ...test, state: "passed" as const, error: [] };
+  const allPassed = { failed: [], fileExit: 0, exitCode: 0 };
   for (const [report, problem] of [
     [judge([{ ...test, name: "other" }]), "failed: a.test.ts > other"],
     [judge([{ ...test, error: [error[0]!, "at other();"] }]), "another error than listed"],
     [judge([{ ...test, error: [...error, "Error: a second one"] }]), "another error than listed"],
-    [judge([{ ...test, state: "passed", error: [] }], { exitCode: 0 }), "passed, so take it off"],
-    [judge([test], {}, ["Error: hook"]), "failed outside its tests: a.test.ts"],
+    [judge([passing], allPassed), "passed, so take it off"],
+    [judge([test], { broken: ["Error: hook"] }), "failed outside its tests: a.test.ts"],
     [judge([test], { errors: ["Error: loose"] }), "error outside every test file: Error: loose"],
     [judge([test], { passed: [] }), "no result (never ran, or was stopped): b.test.ts"],
-    [judge([], { files: [], passed: [file, "b.test.ts"], exitCode: 0 }), "stopped): a.test.ts"],
-    [judge([test], { exitCode: 134 }), "exit code 134"],
+    [judge([test], { fileExit: 134 }), "exit code 134"],
+    [judge([test], { failed: [file, "b.test.ts"] }), "none of its tests did: b.test.ts"],
   ] as const) {
     expect(report).toContain(problem);
   }
+});
+
+it("passes and caches a listed failure only when the test command finished by itself", () => {
+  using project = launcherFixture();
+  const file = "apps/server/src/a.test.ts";
+  const error = ["Error: no symlinks"];
+  project.write(file, "export {};\n");
+  project.write(
+    "scripts/known-failures.windows.json",
+    JSON.stringify([{ file, test: "links", error, why: "Windows" }]),
+  );
+  const tests = [{ name: "links", state: "failed", error }];
+  const fileRecord = { files: [{ file, broken: [], tests }], errors: [], exitCode: 1 };
+  const ending = { files: [], cached: { passed: [], failed: [file] }, errors: [], exitCode: 1 };
+  const run = (exitCode: number, records: ReadonlyArray<object>) =>
+    project.run("", ["--compact"], {
+      TEST_EXIT: String(exitCode),
+      TEST_RECORDS: JSON.stringify(records),
+    });
+
+  for (const [exitCode, records] of [
+    [134, [fileRecord, ending]],
+    // Windows ends a killed runner with 1 as well, but it leaves no ending of its own.
+    [1, [fileRecord]],
+    [1, [fileRecord, { ...ending, errors: ["Error: broke while closing"] }]],
+  ] as const) {
+    const stopped = run(exitCode, records);
+    expect(stopped.status, stopped.stdout + stopped.stderr).toBe(1);
+    expect(stopped.stdout).toContain("FAIL  server test");
+    expect(stopped.stdout).not.toContain("cache: updated");
+  }
+  const finished = run(1, [fileRecord, ending]);
+  expect(finished.status, finished.stdout + finished.stderr).toBe(0);
+  expect(finished.stdout).toContain("known failures met: 1");
+  expect(finished.stdout).toContain("cache: updated");
 });
 
 it("fails React Compiler coverage when the -t filter ran no test", () => {
@@ -652,6 +697,15 @@ it("fails and names the files that change during a passing run", () => {
   expect(mutated.status, mutated.stdout + mutated.stderr).toBe(1);
   expect(mutated.stdout).toContain("declarations (dist/generated.d.ts) changed during the run");
   expect(mutated.stdout).not.toContain("  cache: updated");
+
+  // The astro check step may create its own files, but not change ones that were there.
+  const astro = { MUTATE_STEP: "run", MUTATE_FILE: "apps/marketing/.astro/types.d.ts" };
+  const created = project.run("", ["--compact"], astro);
+  expect(created.status, created.stdout + created.stderr).toBe(0);
+  project.write(astro.MUTATE_FILE, "export {};\n");
+  const edited = project.run("", ["--compact"], astro);
+  expect(edited.status, edited.stdout + edited.stderr).toBe(1);
+  expect(edited.stdout).toContain("(apps/marketing/.astro/types.d.ts) changed during the run");
   expect(
     NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
   ).toBe(false);

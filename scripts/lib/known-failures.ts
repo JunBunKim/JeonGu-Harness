@@ -30,8 +30,10 @@ export const TestRunRecord = Schema.Struct({
       ),
     }),
   ),
-  /** Files test:cached knows passed, replayed ones included, without their single tests. */
-  passed: Schema.Array(Schema.String),
+  /** Only test:cached writes this: how each file's own command ended, replayed passes included. */
+  cached: Schema.optional(
+    Schema.Struct({ passed: Schema.Array(Schema.String), failed: Schema.Array(Schema.String) }),
+  ),
   /** Errors outside every file. */
   errors: Schema.Array(Schema.String),
   exitCode: Schema.Number,
@@ -71,18 +73,22 @@ export const isListedError = (listed: ReadonlyArray<string>, actual: ReadonlyArr
       .join("")}$`,
   ).test(actual.join("\n"));
 
-/** Decides a test step from its records alone. Anything the list does not explain is a problem. */
+const hasFailure = ({ broken, tests }: TestRunRecord["files"][number]) =>
+  broken.length > 0 || tests.some(({ state }) => state === "failed");
+
+/** Decides a test step from its records and its command's ending. Anything the list does not explain is a problem. */
 export function judgeTests(
   list: ReadonlyArray<KnownFailure>,
   picked: ReadonlyArray<string>,
   records: ReadonlyArray<TestRunRecord>,
-  commandPassed: boolean,
+  // No exit code means the command did not start or a signal ended it.
+  command: { readonly exitCode: number | undefined; readonly cached: boolean },
 ) {
   const listed = new Map(list.map((entry) => [entryKey(entry.file, entry.test), entry]));
   const files = records.flatMap((record) => record.files);
   // Passing as a whole does not show whether a listed test ran, so its file needs its own record.
   const passed = records
-    .flatMap((record) => record.passed)
+    .flatMap((record) => record.cached?.passed ?? [])
     .filter((file) => !list.some((entry) => entry.file === file));
   const reported = new Set([...files.map(({ file }) => file), ...passed]);
   const problems = picked
@@ -108,18 +114,26 @@ export function judgeTests(
       }
     }
   }
-  for (const { files, errors, exitCode } of records) {
+  const failedFiles = new Set(files.filter(hasFailure).map(({ file }) => file));
+  for (const { files, cached, errors, exitCode } of records) {
     problems.push(...errors.map((error) => `error outside every test file: ${error}`));
-    const failed = files.some(
-      ({ broken, tests }) => broken.length > 0 || tests.some(({ state }) => state === "failed"),
-    );
+    for (const file of cached?.failed ?? []) {
+      if (reported.has(file) && !failedFiles.has(file))
+        problems.push(`its command failed, though none of its tests did: ${file}`);
+    }
+    const failed = files.some(hasFailure) || (cached?.failed.length ?? 0) > 0;
     if (exitCode !== 0 && !(exitCode === 1 && (failed || errors.length > 0)))
       problems.push(
         `exit code ${exitCode} that no test explains: ${files.map(({ file }) => file).join(", ") || "no file ran"}`,
       );
   }
-  if (!commandPassed && records.every(({ exitCode }) => exitCode === 0))
-    problems.push("the test command failed, though no test did");
+  // Windows ends a killed process with 1, like a failed test, so the exit code alone proves nothing.
+  // The command writes its record as it exits. Without one that agrees, it did not end by itself.
+  const endings = records.filter(({ cached }) => (cached !== undefined) === command.cached);
+  if (endings.length !== 1 || endings[0]!.exitCode !== command.exitCode)
+    problems.push(
+      `the test command stopped before it finished (exit code ${command.exitCode ?? "none"}, recorded ${endings.map(({ exitCode }) => exitCode).join(", ") || "none"})`,
+    );
   const idle = list.filter(
     ({ file, test }) => picked.includes(file) && !ran.has(entryKey(file, test)),
   );
