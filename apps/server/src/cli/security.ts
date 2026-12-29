@@ -32,18 +32,21 @@ const qualifyCommand = Command.make("qualify", {
         prepareDirectories: false,
       });
       const running = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
-      const { status, receipt } = yield* qualifyBuild({
-        target: yield* resolveCurrentQualificationTarget(),
-        stateDir: config.stateDir,
-        retest,
-        ...(Option.isSome(running) && {
-          activeManagedPolicyFingerprint: running.value.managedPolicy?.fingerprint ?? null,
-        }),
-        runFixture: (target) =>
-          Console.log("Testing this build in a temporary home. This takes about a minute.").pipe(
-            Effect.andThen(runWorktreeQualificationFixture(target)),
-          ),
-      }).pipe(
+      const { status, receipt } = yield* resolveCurrentQualificationTarget().pipe(
+        Effect.flatMap((target) =>
+          qualifyBuild({
+            target,
+            stateDir: config.stateDir,
+            retest,
+            ...(Option.isSome(running) && {
+              activeManagedPolicyFingerprint: running.value.managedPolicy?.fingerprint ?? null,
+            }),
+            runFixture: () =>
+              Console.log(
+                "Testing this build in a temporary home. This takes about a minute.",
+              ).pipe(Effect.andThen(runWorktreeQualificationFixture(target))),
+          }),
+        ),
         Effect.mapError(
           (error) => new CliError.UserError({ cause: error, userMessage: error.message }),
         ),

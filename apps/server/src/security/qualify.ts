@@ -127,6 +127,15 @@ export class QualificationFixtureError extends Schema.TaggedError<QualificationF
   }
 }
 
+export class QualificationUnsupportedBuildError extends Schema.TaggedError<QualificationUnsupportedBuildError>()(
+  "QualificationUnsupportedBuildError",
+  { entrypoint: Schema.optional(Schema.String) },
+) {
+  override get message(): string {
+    return "Only a packaged JeonGu server.asar or a standalone t3 binary can be qualified. This server runs from a script that loads the rest of its code from other files, so no single file identifies the build.";
+  }
+}
+
 export class QualificationTargetError extends Schema.TaggedError<QualificationTargetError>()(
   "QualificationTargetError",
   { executablePath: Schema.String, asarPath: Schema.String },
@@ -270,18 +279,13 @@ export const parseGitTrace2Commands = Effect.fn("qualify.parseGitTrace2Commands"
   };
 });
 
-/** The one description of a build; what runs and what is hashed both come from it. */
+/** A build whose server code is all in one file, so that file's hash identifies what the fixture tests. */
 export type QualificationTarget =
   | {
       readonly kind: "packaged-asar";
       readonly executablePath: string;
       /** Must be the `server.asar` in this executable's own resources folder. */
       readonly asarPath: string;
-    }
-  | {
-      readonly kind: "script-entry";
-      readonly runtimePath: string;
-      readonly entryPath: string;
     }
   | {
       /** The single-file `t3`, which takes its commands directly. */
@@ -295,17 +299,13 @@ export const resolveCurrentQualificationTarget = Effect.fn(
 )(function* () {
   const path = yield* Path.Path;
   const { command, entrypoint } = yield* resolveSelfInvocation();
-  if (entrypoint === undefined) {
+  if (yield* HostProcess.IsExecutable) {
     return { kind: "standalone-binary", executablePath: command } satisfies QualificationTarget;
   }
   const archive = `${path.sep}server.asar`;
-  const archiveAt = entrypoint.lastIndexOf(archive + path.sep);
-  if (archiveAt === -1) {
-    return {
-      kind: "script-entry",
-      runtimePath: command,
-      entryPath: entrypoint,
-    } satisfies QualificationTarget;
+  const archiveAt = entrypoint?.lastIndexOf(archive + path.sep) ?? -1;
+  if (entrypoint === undefined || archiveAt === -1) {
+    return yield* new QualificationUnsupportedBuildError({ entrypoint });
   }
   return {
     kind: "packaged-asar",
@@ -318,14 +318,6 @@ export const resolveCurrentQualificationTarget = Effect.fn(
 const resolveTarget = Effect.fn("qualify.resolveTarget")(function* (target: QualificationTarget) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  if (target.kind === "script-entry") {
-    const artifactPath = path.resolve(target.entryPath);
-    return {
-      executablePath: path.resolve(target.runtimePath),
-      entryArgs: [artifactPath],
-      artifactPath,
-    };
-  }
   const executablePath = path.resolve(target.executablePath);
   if (target.kind === "standalone-binary") {
     return { executablePath, entryArgs: [], artifactPath: executablePath };
@@ -751,6 +743,7 @@ export const qualifyBuild = Effect.fn("qualify.qualifyBuild")(function* (input: 
     ),
   );
   const lastAttemptMs = yield* Clock.currentTimeMillis;
+  const artifactSha256 = yield* hashQualificationArtifact(artifactPath);
   if (
     !input.retest &&
     Option.isSome(prior) &&
@@ -762,12 +755,15 @@ export const qualifyBuild = Effect.fn("qualify.qualifyBuild")(function* (input: 
       if (lastAttemptMs - receipt.lastAttemptMs < RETRY_COOLDOWN_MS) {
         return yield* new QualificationCooldownError({ lastAttemptMs: receipt.lastAttemptMs });
       }
-    } else if (activePolicy === undefined || activePolicy === receipt.lastSeenActivePolicy) {
+    } else if (
+      receipt.artifactPath === artifactPath &&
+      receipt.artifactSha256 === artifactSha256 &&
+      (activePolicy === undefined || activePolicy === receipt.lastSeenActivePolicy)
+    ) {
       return { status: "already-qualified" as const, receipt };
     }
   }
 
-  const artifactSha256 = yield* hashQualificationArtifact(artifactPath);
   const attempt = {
     artifactStamp,
     fixtureDigest: QUALIFICATION_FIXTURE_DIGEST,

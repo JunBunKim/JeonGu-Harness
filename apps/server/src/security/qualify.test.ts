@@ -37,7 +37,7 @@ const setup = Effect.fn("qualify.test.setup")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-qualify-test-" });
-  const artifactPath = path.join(stateDir, "bin.mjs");
+  const artifactPath = path.join(stateDir, "t3");
   yield* fs.writeFileString(artifactPath, "tested build");
   const sha256 = yield* hashQualificationArtifact(artifactPath);
   const receiptPath = path.join(stateDir, "security-qualification.json");
@@ -60,7 +60,7 @@ const setup = Effect.fn("qualify.test.setup")(function* () {
       } = {},
     ) =>
       qualifyBuild({
-        target: { kind: "script-entry", runtimePath: "unused", entryPath: artifactPath },
+        target: { kind: "standalone-binary", executablePath: artifactPath },
         ...options,
         stateDir,
         runFixture: () =>
@@ -145,7 +145,7 @@ it.layer(layer)("qualifyBuild", (it) => {
 
       yield* Deferred.succeed(finish, undefined);
       assert.strictEqual((yield* Fiber.join(first)).status, "qualified");
-      assert.sameMembers(yield* build.files, ["bin.mjs", "security-qualification.json"]);
+      assert.sameMembers(yield* build.files, ["t3", "security-qualification.json"]);
     }),
   );
 
@@ -194,14 +194,14 @@ it.layer(layer)("qualifyBuild", (it) => {
       const refused = yield* Effect.flip(build.qualify({ target: { ...installed, asarPath } }));
       assert.strictEqual(refused._tag, "QualificationTargetError");
       assert.strictEqual(build.fixtureRuns(), 0);
-      assert.deepStrictEqual(yield* build.files, ["bin.mjs"]);
+      assert.deepStrictEqual(yield* build.files, ["t3"]);
 
       const { receipt } = yield* build.qualify({ target: installed });
       assert.strictEqual(receipt.artifactPath, installed.asarPath);
     }),
   );
 
-  it.effect("names the running build for each way JeonGu runs", () =>
+  it.effect("names the running build only when one file holds all of it", () =>
     Effect.gen(function* () {
       const path = yield* Path.Path;
       const current = (isExecutable: boolean, executablePath: string, entry: string) =>
@@ -224,21 +224,17 @@ it.layer(layer)("qualifyBuild", (it) => {
         executablePath: desktop,
         asarPath,
       });
-      const entryPath = path.resolve("jeongu", "server.asar.unpacked", "bin.mjs");
-      assert.deepStrictEqual(yield* current(false, "node", entryPath), {
-        kind: "script-entry",
-        runtimePath: "node",
-        entryPath,
-      });
+      for (const script of ["src/bin.ts", "server.asar.unpacked/apps/server/dist/bin.mjs"]) {
+        const refused = yield* Effect.flip(current(false, "node", path.resolve(script)));
+        assert.strictEqual(refused._tag, "QualificationUnsupportedBuildError");
+      }
     }),
   );
 
   it.effect("records a standalone binary as its own artifact", () =>
     Effect.gen(function* () {
       const build = yield* setup();
-      const { receipt } = yield* build.qualify({
-        target: { kind: "standalone-binary", executablePath: build.artifactPath },
-      });
+      const { receipt } = yield* build.qualify();
       assert.strictEqual(receipt.artifactPath, build.artifactPath);
       assert.strictEqual(receipt.artifactSha256, build.sha256);
     }),
