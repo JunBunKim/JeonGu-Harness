@@ -9,8 +9,6 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import * as ChildProcess from "effect/process/ChildProcess";
-import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
 import * as CursorAgentSdkProcessRunner from "./CursorAgentSdkProcessRunner.ts";
@@ -29,6 +27,14 @@ const rawWrite = process.stdout.write.bind(process.stdout);
 const send = (msg) => rawWrite(JSON.stringify(msg) + "\\n");
 let heldSend;
 const mode = process.env.FAKE_WORKER_MODE || "ok";
+if (process.env.T3_TEST_ENV_REPORT) {
+  // Only these names: the rest of a developer's environment stays off disk and out of failures.
+  const names = ["SSH_AUTH_SOCK", "GITHUB_TOKEN", "GH_TOKEN", "T3_TEST_HOST", "T3_TEST_LAUNCH", "ELECTRON_RUN_AS_NODE"];
+  require("node:fs").writeFileSync(
+    process.env.T3_TEST_ENV_REPORT,
+    JSON.stringify(Object.fromEntries(names.map((name) => [name, process.env[name]]))),
+  );
+}
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on("line", (line) => {
@@ -210,6 +216,16 @@ rl.on("line", (line) => {
 rl.on("close", () => process.exit(0));
 `;
 
+// The runner copies the server's real process.env, so this case sets it and returns what was there.
+function replaceServerEnv(values: Record<string, string | undefined>) {
+  const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
+  for (const [key, value] of Object.entries(values)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  return previous;
+}
+
 const openInput = {
   operation: "create" as const,
   options: { model: { id: "default" } },
@@ -278,14 +294,25 @@ describe("CursorAgentSdkProcessRunner", () => {
           const unregisteredPids: Array<number> = [];
           const stoppedUnits: Array<string> = [];
           const protocolEvents: Array<string> = [];
-          const spawned: Array<ChildProcess.StandardCommand> = [];
-          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const fs = yield* FileSystem.FileSystem;
+          const envReport = `${scriptPath}.env.json`;
+          yield* Effect.acquireRelease(
+            Effect.sync(() =>
+              replaceServerEnv({
+                SSH_AUTH_SOCK: "/tmp/host-agent.sock",
+                GITHUB_TOKEN: "ghp_host",
+                GH_TOKEN: "gho_host",
+                T3_TEST_HOST: "kept",
+              }),
+            ),
+            (previous) => Effect.sync(() => replaceServerEnv(previous)),
+          );
 
           const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
             resolveLaunch: Effect.succeed({
               command: executable,
               args: [scriptPath],
-              env: { T3_TEST_LAUNCH: "kept" },
+              env: { T3_TEST_LAUNCH: "kept", T3_TEST_ENV_REPORT: envReport },
               registerProcess: (pid) => {
                 registeredPids.push(pid);
                 return () => unregisteredPids.push(pid);
@@ -309,30 +336,10 @@ describe("CursorAgentSdkProcessRunner", () => {
               controlGroups: Effect.undefined,
               clear: () => Effect.void,
             }),
-            Effect.provideService(
-              ChildProcessSpawner.ChildProcessSpawner,
-              ChildProcessSpawner.make((command) => {
-                if (ChildProcess.isStandardCommand(command)) spawned.push(command);
-                return spawner.spawn(command);
-              }),
-            ),
-            Effect.provideService(HostProcess.Environment, {
-              ...process.env,
-              T3_TEST_HOST: "kept",
-              SSH_AUTH_SOCK: "/tmp/host-agent.sock",
-              GITHUB_TOKEN: "ghp_host",
-              GH_TOKEN: "gho_host",
-            }),
           );
 
           const session = yield* runner.open(openInput);
-          assert.lengthOf(spawned, 1);
-          const { env = {}, extendEnv } = spawned[0]!.options;
-          for (const name of ["SSH_AUTH_SOCK", "GITHUB_TOKEN", "GH_TOKEN"]) {
-            assert.isUndefined(env[name], name);
-          }
-          assert.isFalse(extendEnv);
-          assert.include(env, {
+          assert.deepEqual(JSON.parse(yield* fs.readFileString(envReport)), {
             T3_TEST_HOST: "kept",
             T3_TEST_LAUNCH: "kept",
             ELECTRON_RUN_AS_NODE: "1",

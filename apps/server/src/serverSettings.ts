@@ -1,5 +1,6 @@
 import type { McpServerName, McpServerProjectOverride } from "@t3tools/contracts/agentTools";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { WorktreeSubmodules } from "@t3tools/contracts/environment";
 import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -586,15 +587,17 @@ export const readServerSettingsFromDisk = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const { settings: managed } = yield* ManagedPolicy.ManagedPolicy;
-  const settings = yield* fs.readFileString(settingsPath).pipe(
-    Effect.map((raw) => decodeSettingsFile(raw, managed).settings),
+  const { settings, failure } = yield* fs.readFileString(settingsPath).pipe(
+    Effect.map((raw) => decodeSettingsFile(raw, managed)),
     Effect.catch((error) =>
       Effect.succeed(
-        error.reason._tag === "NotFound" ? managed.defaults : unreadableSettings(managed),
+        error.reason._tag === "NotFound"
+          ? { settings: managed.defaults, failure: undefined }
+          : { settings: unreadableSettings(managed), failure: error },
       ),
     ),
   );
-  return managed.applyLocks(settings);
+  return applyManagedLocks(managed, settings, failure === undefined);
 }).pipe(Effect.withSpan("ServerSettings.readServerSettingsFromDisk"));
 
 type ServerSettingsFileReport =
@@ -851,6 +854,46 @@ function readInstanceBinaryPaths(file: unknown): unknown {
   return { ...file, providerInstances };
 }
 
+const isWorktreeSubmodules = Schema.is(WorktreeSubmodules);
+
+/**
+ * The settings schema reads an unknown value as unset, for older clients. In the file that would
+ * hand the choice to the repository's t3.json, so a value this server does not know means none.
+ */
+function readWorktreeSubmodules(file: unknown): unknown {
+  if (!isPlainRecord(file)) return file;
+  const clamp = (record: Record<string, unknown>) =>
+    record.worktreeSubmodules == null || isWorktreeSubmodules(record.worktreeSubmodules)
+      ? record
+      : { ...record, worktreeSubmodules: "none" };
+  const { projectSettingsOverrides } = file;
+  return clamp(
+    isPlainRecord(projectSettingsOverrides)
+      ? {
+          ...file,
+          projectSettingsOverrides: Object.fromEntries(
+            Object.entries(projectSettingsOverrides).map(([projectId, overrides]) => [
+              projectId,
+              isPlainRecord(overrides) ? clamp(overrides) : overrides,
+            ]),
+          ),
+        }
+      : file,
+  );
+}
+
+/** A lock on inheriting applies to choices the server could read, never over an unreadable file. */
+function applyManagedLocks(
+  managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
+  settings: ServerSettings,
+  settingsFileTrusted: boolean,
+): ServerSettings {
+  const locked = managed.applyLocks(settings);
+  return settingsFileTrusted || locked.worktreeSubmodules !== null
+    ? locked
+    : { ...locked, worktreeSubmodules: "none" };
+}
+
 /** The file may hold choices we cannot read, so opt-in behaviour stays off. */
 const unreadableSettings = (
   managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
@@ -887,7 +930,11 @@ function decodeSettingsFile(
   const decoded = Exit.isFailure(sanitized)
     ? sanitized
     : decodePersistedServerSettingsExit(
-        managed.withDefaults(readInstanceBinaryPaths(readMcpServerSnippets(sanitized.value.file))),
+        managed.withDefaults(
+          readWorktreeSubmodules(
+            readInstanceBinaryPaths(readMcpServerSnippets(sanitized.value.file)),
+          ),
+        ),
       );
   const legacy = decodeLegacyProviderSettingsJsonExit(raw);
   const failure = Exit.isFailure(decoded)
@@ -1203,9 +1250,9 @@ const make = Effect.gen(function* () {
     summary: managedPolicy,
   } = yield* ManagedPolicy.ManagedPolicy;
   // Locks are laid over every settings value that leaves this service, never persisted.
-  const toEffective = (settings: ServerSettings) =>
+  const toEffective = (settings: ServerSettings, settingsFileTrusted: boolean) =>
     resolveTextGenerationProvider(
-      managedProviders.applyLimits(managed.applyLocks(settings)),
+      managedProviders.applyLimits(applyManagedLocks(managed, settings, settingsFileTrusted)),
       managedProviders.isDriverAllowed,
     );
   const writeSemaphore = yield* Semaphore.make(1);
@@ -1606,12 +1653,15 @@ const make = Effect.gen(function* () {
     Effect.suspend(() => {
       const generation = secretWriteGeneration;
       return getLoadedSettings.pipe(
-        Effect.flatMap(({ settings: source, pendingLegacySecretNames }) => {
+        Effect.flatMap(({ settings: source, parseFailure, pendingLegacySecretNames }) => {
           if (materialized?.source === source) return Effect.succeed(materialized.value);
           return materializeSettingsSecrets(source, pendingLegacySecretNames).pipe(
             Effect.flatMap((settings) => {
               if (generation % 2 === 0 && generation === secretWriteGeneration) {
-                materialized = { source, value: toEffective(settings) };
+                materialized = {
+                  source,
+                  value: toEffective(settings, Option.isNone(parseFailure)),
+                };
                 return Effect.succeed(materialized.value);
               }
               return materialized === null
@@ -1936,7 +1986,7 @@ const make = Effect.gen(function* () {
               pendingLegacySecretNames,
               pendingLegacySourceControl,
             });
-            materialized = { source: next, value: toEffective(materializedExit.value) };
+            materialized = { source: next, value: toEffective(materializedExit.value, true) };
             return materialized.value;
           }).pipe(Effect.ensuring(bumpSecretWriteGeneration)),
         );
@@ -1951,7 +2001,7 @@ const make = Effect.gen(function* () {
   // Changes carry secrets read under the lock, so a late consumer can't pair them with a later save.
   const revalidateAndEmit = withWriteLock(
     Effect.gen(function* () {
-      const { settings } = yield* reloadSettings;
+      const { settings, parseFailure } = yield* reloadSettings;
       const value = yield* getMaterializedSettings.pipe(
         Effect.catch((error) =>
           Effect.logWarning("failed to materialize settings secrets", {
@@ -1959,7 +2009,9 @@ const make = Effect.gen(function* () {
             providerInstanceId: error.providerInstanceId,
             environmentVariable: error.environmentVariable,
             cause: error.cause,
-          }).pipe(Effect.as(redactSettingsSecrets(toEffective(settings)))),
+          }).pipe(
+            Effect.as(redactSettingsSecrets(toEffective(settings, Option.isNone(parseFailure)))),
+          ),
         ),
       );
       yield* emitChange(value);

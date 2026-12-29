@@ -238,30 +238,34 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
-  it.effect("reads privacy choices as off when the settings file exists but cannot be read", () =>
+  it.effect("reads opt-in behaviour as off when the settings file exists but cannot be read", () =>
     Effect.gen(function* () {
       const { settingsPath } = yield* ServerConfig.ServerConfig;
       const fs = yield* FileSystem.FileSystem;
       const saved = Effect.map(
         ServerSettingsModule.readServerSettingsFromDisk,
-        ({ telemetryTier, agentFeedback }) => [telemetryTier, agentFeedback.mode],
+        ({ telemetryTier, agentFeedback, worktreeSubmodules }) => [
+          telemetryTier,
+          agentFeedback.mode,
+          worktreeSubmodules,
+        ],
       );
       // No file is a first run: no telemetry choice, and the policy's unlocked feedback default.
-      assert.deepEqual(yield* saved, [undefined, "auto"]);
+      assert.deepEqual(yield* saved, [undefined, "auto", null]);
       yield* fs.writeFileString(
         settingsPath,
         `{ "telemetryTier": "full", "agentFeedback": { "mode": "on-request" } }`,
       );
-      assert.deepEqual(yield* saved, ["full", "on-request"]);
+      assert.deepEqual(yield* saved, ["full", "on-request", null]);
       yield* fs.writeFileString(
         settingsPath,
         `{ "telemetryTier": "off", "agentFeedback": { "mode": "off" }`,
       );
-      assert.deepEqual(yield* saved, ["off", "off"]);
+      assert.deepEqual(yield* saved, ["off", "off", "none"]);
       // A read error is not a missing file: a directory stands in for a file that cannot be read.
       yield* fs.remove(settingsPath);
       yield* fs.makeDirectory(settingsPath);
-      assert.deepEqual(yield* saved, ["off", "off"]);
+      assert.deepEqual(yield* saved, ["off", "off", "none"]);
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
@@ -269,7 +273,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           ManagedPolicy.layerTest({
             schemaVersion: 1,
             organization: "Example Corp",
-            settings: { agentFeedback: { value: { mode: "auto" }, locked: false } },
+            settings: {
+              agentFeedback: { value: { mode: "auto" }, locked: false },
+              worktreeSubmodules: { value: null, locked: true },
+            },
           }),
         ),
       ),

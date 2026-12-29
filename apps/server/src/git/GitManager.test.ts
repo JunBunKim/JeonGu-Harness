@@ -12,6 +12,7 @@ import {
   GitCommandError,
   TextGenerationError,
 } from "@t3tools/contracts/git";
+import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
@@ -75,6 +76,7 @@ import type {
 } from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -5523,34 +5525,50 @@ it.layer(layerGitManagerTest, { buildPerTest: true, concurrent: true })("GitMana
       }),
   );
 
-  /** What the server reads from a settings.json with these contents. */
-  const settingsFrom = (contents: string) =>
+  /** The server's own settings, from a settings.json with these contents under this policy. */
+  const settingsFrom = (contents: string, policy?: ManagedPolicyDocument) =>
     Effect.gen(function* () {
       const { settingsPath } = yield* ServerConfig.ServerConfig;
       const fs = yield* FileSystem.FileSystem;
       yield* fs.writeFileString(settingsPath, contents);
-      return yield* ServerSettings.readServerSettingsFromDisk;
+      return yield* (yield* ServerSettings.ServerSettingsService).getSettings;
     }).pipe(
       Effect.provide(
-        Layer.mergeAll(
-          ServerConfig.layerTest(process.cwd(), { prefix: "t3-git-manager-settings-" }),
-          ManagedPolicy.layerTest(),
-        ).pipe(Layer.provideMerge(NodeServices.layer)),
+        ServerSettings.layer.pipe(
+          Layer.provide(ServerSecretStore.layer),
+          Layer.provide(ManagedPolicy.layerTest(policy)),
+          Layer.provide(Layer.fresh(SqlitePersistence.layerMemory)),
+          Layer.provideMerge(
+            Layer.fresh(
+              ServerConfig.layerTest(process.cwd(), { prefix: "t3-git-manager-settings-" }),
+            ),
+          ),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
       ),
       Effect.orDie,
     );
+  const submoduleProjectId = ProjectId.make("project:submodules");
+  const inheritPolicy: ManagedPolicyDocument = {
+    schemaVersion: 1,
+    organization: "Example Corp",
+    settings: { worktreeSubmodules: { value: null, locked: true } },
+  };
+  const everywhere = [true, true, true];
+  const nowhere = [false, false, false];
 
-  it.effect.each([
-    { when: "every lookup works", honored: [true, true, true] },
-    {
-      when: "the project lookup fails",
-      seed: dropTables("projection_projects"),
-      honored: [false, false, false],
-    },
+  it.effect.each<{
+    readonly when: string;
+    readonly dropped?: string;
+    readonly settingsRead?: ServerSettings.ServerSettingsService["Service"]["getSettings"];
+    readonly honored: ReadonlyArray<boolean>;
+  }>([
+    { when: "every lookup works", honored: everywhere },
+    { when: "the project lookup fails", dropped: "projection_projects", honored: nowhere },
     {
       // Only the pull request names a thread, so only it depends on that lookup.
       when: "the thread lookup fails",
-      seed: dropTables(THREADS_TABLE),
+      dropped: THREADS_TABLE,
       honored: [true, true, false],
     },
     {
@@ -5558,21 +5576,50 @@ it.layer(layerGitManagerTest, { buildPerTest: true, concurrent: true })("GitMana
       settingsRead: Effect.fail(
         new ServerSettingsError({ settingsPath: "settings.json", operation: "read-file" }),
       ),
-      honored: [false, false, false],
+      honored: nowhere,
     },
     {
-      when: "settings.json is valid",
-      settingsRead: settingsFrom('{ "defaultAutoPull": true }'),
-      honored: [true, true, true],
+      when: "settings.json inherits",
+      settingsRead: settingsFrom('{ "worktreeSubmodules": null }'),
+      honored: everywhere,
     },
     {
       when: "settings.json is malformed",
       settingsRead: settingsFrom('{ "worktreeSubmodules": "no'),
-      honored: [false, false, false],
+      honored: nowhere,
+    },
+    {
+      when: "a policy locks inheriting",
+      settingsRead: settingsFrom('{ "worktreeSubmodules": "none" }', inheritPolicy),
+      honored: everywhere,
+    },
+    {
+      when: "a policy locks inheriting over a malformed settings.json",
+      settingsRead: settingsFrom('{ "worktreeSubmodules": "no', inheritPolicy),
+      honored: nowhere,
+    },
+    {
+      when: "the setting is not a known value",
+      settingsRead: settingsFrom('{ "worktreeSubmodules": "bogus" }'),
+      honored: nowhere,
+    },
+    {
+      when: "the project's setting is not a known value",
+      settingsRead: settingsFrom(
+        `{ "projectSettingsOverrides": { "${submoduleProjectId}": { "worktreeSubmodules": "bogus" } } }`,
+      ),
+      honored: nowhere,
+    },
+    {
+      when: "the project's setting is a known value",
+      settingsRead: settingsFrom(
+        `{ "worktreeSubmodules": "none", "projectSettingsOverrides": { "${submoduleProjectId}": { "worktreeSubmodules": "top-level" } } }`,
+      ),
+      honored: everywhere,
     },
   ])(
     "a repository's submodule opt-in applies only when settings are known: $when",
-    ({ seed, settingsRead, honored }) =>
+    ({ dropped, settingsRead, honored }) =>
       Effect.gen(function* () {
         const repoDir = yield* makeTempDir("t3code-git-manager-");
         yield* initRepo(repoDir);
@@ -5596,8 +5643,35 @@ it.layer(layerGitManagerTest, { buildPerTest: true, concurrent: true })("GitMana
               [ProjectId.make("project:no-submodules")]: { worktreeSubmodules: "none" },
             },
           },
-          ...(seed === undefined ? {} : { seed }),
-          ...(settingsRead === undefined ? {} : { settingsRead }),
+          seed: Effect.gen(function* () {
+            const projects = yield* ProjectStore.ProjectStoreV2;
+            const createdAt = "2026-08-25T00:00:00.000Z";
+            yield* projects.apply({
+              sequence: 1,
+              eventId: EventId.make("event:project:submodules"),
+              aggregateKind: "project",
+              aggregateId: submoduleProjectId,
+              commandId: null,
+              causationEventId: null,
+              correlationId: null,
+              metadata: {},
+              type: "project.created",
+              occurredAt: createdAt,
+              payload: {
+                projectId: submoduleProjectId,
+                title: "Submodules",
+                workspaceRoot: repoDir,
+                defaultModelSelection: null,
+                scripts: [],
+                createdAt,
+                updatedAt: createdAt,
+              },
+            });
+            if (dropped !== undefined) yield* dropTables(dropped);
+          }),
+          ...(settingsRead === undefined
+            ? {}
+            : { settingsRead: yield* Effect.cached(settingsRead) }),
           providerScenario: {
             pullRequest: {
               number: 88,
