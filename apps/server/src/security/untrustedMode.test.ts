@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- FileSystem cannot create a junction.
 import * as NodeFSP from "node:fs/promises";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
@@ -8,6 +9,7 @@ import {
   withVendorCliInstallPath,
 } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NetService from "@t3tools/shared/Net";
 import {
   resolveSpawnCommand,
   SpawnExecutableResolution,
@@ -15,11 +17,13 @@ import {
 } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Runtime from "effect/Runtime";
 
+import { runCliWith } from "../binCli.ts";
 import * as ServerConfig from "../config.ts";
 import { fixPath, PosixShellProbe, refreshWindowsPath } from "../os-jank.ts";
 import { providerHostEnvironment } from "../policy/managedProviders.ts";
@@ -93,9 +97,16 @@ it.layer(NodeServices.layer)("enterUntrustedMode", (it) => {
     };
     const enter = (rawRepoPath: string, home = "home") =>
       Effect.gen(function* () {
-        return yield* enterUntrustedMode(yield* ServerConfig.ServerConfig, rawRepoPath);
+        const baseDir = path.join(root, home);
+        const config = {
+          ...(yield* ServerConfig.ServerConfig),
+          baseDir,
+          ...(yield* ServerConfig.deriveServerPaths(baseDir, undefined)),
+        };
+        return yield* enterUntrustedMode(config, rawRepoPath);
       }).pipe(
-        Effect.provide(ServerConfig.layerTest(root, path.join(root, home))),
+        // The test layer prepares its own folder, so `home` stays as the test left it.
+        Effect.provide(ServerConfig.layerTest(root, path.join(root, "template"))),
         Effect.provideService(HostProcess.Environment, environment),
       );
     return { fs, path, root, repo, tools, environment, enter };
@@ -153,19 +164,40 @@ it.layer(NodeServices.layer)("enterUntrustedMode", (it) => {
     }),
   );
 
-  it.effect("refuses a data folder that a link leads out of", () =>
+  it.effect("refuses a data folder that a link leads out of, before changing anything", () =>
     Effect.gen(function* () {
-      const { fs, path, root, repo, enter } = yield* makeFixture;
-      const elsewhere = path.join(root, "elsewhere");
-      yield* fs.makeDirectory(elsewhere);
-      for (const linked of ["worktrees", "userdata"]) {
-        const home = `linked-${linked}`;
-        yield* fs.makeDirectory(path.join(root, home));
-        yield* Effect.promise(() =>
-          NodeFSP.symlink(elsewhere, path.join(root, home, linked), "junction"),
+      const { fs, path, root, repo, environment, enter } = yield* makeFixture;
+      for (const linked of [".", "worktrees", "userdata", "userdata/attachments"]) {
+        const elsewhere = path.join(root, "elsewhere", linked);
+        const home = path.join(root, "linked", linked);
+        yield* fs.makeDirectory(path.join(elsewhere, "attachments"), { recursive: true });
+        // Preparing a data folder deletes uploads this old.
+        const uploads = [elsewhere, path.join(elsewhere, "attachments")].map((folder) =>
+          path.join(folder, "stale.part"),
         );
-        const error = yield* Effect.flip(enter(repo, home));
-        assert.propertyVal(error, "reason", "reparse-point", linked);
+        for (const upload of uploads) {
+          yield* fs.writeFileString(upload, "kept");
+          yield* fs.utimes(upload, 0, 0);
+        }
+        yield* fs.makeDirectory(path.dirname(home), { recursive: true });
+        yield* Effect.promise(() => NodeFSP.symlink(elsewhere, home, "junction"));
+        const listing = Effect.forEach(["linked", "elsewhere"], (name) =>
+          fs.readDirectory(path.join(root, name), { recursive: true }),
+        );
+        const before = yield* listing;
+
+        const refusal = yield* Effect.flip(enter(repo, "linked"));
+        assert.propertyVal(refusal, "reason", "reparse-point", linked);
+        yield* runCliWith(
+          ["serve", "--untrusted", repo, "--base-dir", path.join(root, "linked"), "--port", "1"],
+          { version: "0.0.0" },
+        ).pipe(
+          Effect.provideService(HostProcess.Environment, environment),
+          Effect.provide(Layer.mergeAll(NodeCrypto.layer, NetService.layer, FetchHttpClient.layer)),
+          Effect.flip,
+        );
+        assert.deepEqual(yield* listing, before, linked);
+        yield* Effect.promise(() => NodeFSP.unlink(home));
       }
     }),
   );

@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
 
 import {
   assertNoNestedReposOrSubmodules,
+  isInside,
   resolveSafeGitExecutable,
   scrubPathForUntrusted,
   validateUntrustedRepoPath,
@@ -40,6 +41,22 @@ const link = (target: string, path: string) =>
   Effect.promise(() => NodeFSP.symlink(target, path, "junction"));
 
 describe("untrustedPath", () => {
+  it.effect("tells folders apart by case, as a case-sensitive volume does", () =>
+    Effect.gen(function* () {
+      for (const [platform, root, sibling, below] of [
+        ["win32", "C:\\b\\worktrees", "C:\\b\\Worktrees\\x", "C:\\b\\worktrees\\x"],
+        ["darwin", "/b/worktrees", "/b/Worktrees/x", "/b/worktrees/x"],
+        ["darwin", "/b/worktrees", "/b/worktrees-old", "/b/worktrees"],
+        ["win32", "C:\\", "D:\\x", "C:\\x"],
+      ] as const) {
+        const inside = (folder: string) =>
+          Effect.provideService(isInside(root, folder), HostProcess.Platform, platform);
+        expect(yield* inside(sibling), sibling).toBe(false);
+        expect(yield* inside(below), below).toBe(true);
+      }
+    }),
+  );
+
   it.effect("refuses Windows paths by their spelling", () =>
     Effect.gen(function* () {
       const cases = {

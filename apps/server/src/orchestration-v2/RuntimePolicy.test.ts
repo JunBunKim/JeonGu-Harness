@@ -162,8 +162,8 @@ function seededProjectStoreLayer(
   ).pipe(Layer.provide(store), Layer.provideMerge(database), Layer.orDie);
 }
 
-const layerConfig = (untrustedRepoPath: UntrustedRepoPath | null = null) =>
-  ServerConfig.layerTest(process.cwd(), { prefix: "runtime-policy-" }, { untrustedRepoPath }).pipe(
+const layerConfig = () =>
+  ServerConfig.layerTest(process.cwd(), { prefix: "runtime-policy-" }).pipe(
     Layer.provide(NodeServices.layer),
     Layer.orDie,
   );
@@ -175,7 +175,6 @@ const layerWithPolicy = (
     readonly agentEnvironment?: Layer.Layer<AgentSourceControlEnvironment.AgentSourceControlEnvironment>;
     readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
     readonly trackedFolders?: ReadonlyArray<{ readonly name: string; readonly path: string }>;
-    readonly untrustedRepoPath?: UntrustedRepoPath;
     readonly config?: ServerConfig.ServerConfig["Service"];
   },
 ) =>
@@ -199,9 +198,7 @@ const layerWithPolicy = (
       ),
     ),
     Layer.provide(
-      options?.config === undefined
-        ? layerConfig(options?.untrustedRepoPath)
-        : ServerConfig.layer(options.config),
+      options?.config === undefined ? layerConfig() : ServerConfig.layer(options.config),
     ),
   );
 
@@ -277,32 +274,18 @@ it.effect(
   },
 );
 
-it.effect("never picks a forge account for an untrusted repository's own remote", () =>
-  Effect.gen(function* () {
-    const policy = yield* RuntimePolicy.RuntimePolicyV2;
-    const thread = makeThread({ now: yield* DateTime.now, worktreePath: null });
-    assert.isUndefined((yield* policy.resolve({ thread, modelSelection })).environment);
-  }).pipe(
-    Effect.provide(
-      layerWithPolicy(undefined, {
-        untrustedRepoPath: UntrustedRepoPath.make("/project-root"),
-        agentEnvironment: Layer.succeed(
-          AgentSourceControlEnvironment.AgentSourceControlEnvironment,
-          AgentSourceControlEnvironment.AgentSourceControlEnvironment.of({
-            forCheckout: () => Effect.succeed({ GH_TOKEN: Redacted.make("work-token") }),
-          }),
-        ),
-      }),
-    ),
-  ),
-);
-
-it.effect("refuses a turn outside an untrusted server's repository and worktrees", () =>
+it.effect("runs an untrusted server's turns only in what it audited, without a forge account", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const base = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "policy-cwd-" }));
     const repo = path.join(base, "repo");
+    const agentEnvironment = Layer.succeed(
+      AgentSourceControlEnvironment.AgentSourceControlEnvironment,
+      AgentSourceControlEnvironment.AgentSourceControlEnvironment.of({
+        forCheckout: () => Effect.succeed({ GH_TOKEN: Redacted.make("work-token") }),
+      }),
+    );
     const config = yield* ServerConfig.ServerConfig.pipe(
       Effect.provide(
         ServerConfig.layerTest(base, base, { untrustedRepoPath: UntrustedRepoPath.make(repo) }),
@@ -328,8 +311,14 @@ it.effect("refuses a turn outside an untrusted server's repository and worktrees
       const now = yield* DateTime.now;
       const resolve = (worktreePath: string | null) =>
         policy.resolve({ thread: makeThread({ now, worktreePath }), modelSelection });
-      assert.equal((yield* resolve(null)).cwd, repo);
-      assert.equal((yield* resolve(managed)).cwd, managed);
+      for (const [worktreePath, cwd] of [
+        [null, repo],
+        [managed, managed],
+      ] as const) {
+        const turn = yield* resolve(worktreePath);
+        assert.equal(turn.cwd, cwd);
+        assert.isUndefined(turn.environment);
+      }
       for (const cwd of [
         outside,
         linked,
@@ -339,7 +328,11 @@ it.effect("refuses a turn outside an untrusted server's repository and worktrees
       ]) {
         assert.equal((yield* Effect.flip(resolve(cwd)))._tag, "RuntimePolicyResolveError", cwd);
       }
-    }).pipe(Effect.provide(layerWithPolicy(undefined, { config })));
+      const moved = path.join(base, "moved");
+      yield* fs.rename(repo, moved);
+      yield* Effect.promise(() => NodeFSP.symlink(moved, repo, "junction"));
+      assert.equal((yield* Effect.flip(resolve(null)))._tag, "RuntimePolicyResolveError");
+    }).pipe(Effect.provide(layerWithPolicy(undefined, { config, agentEnvironment })));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

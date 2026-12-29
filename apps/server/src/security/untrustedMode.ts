@@ -10,9 +10,13 @@ import * as Path from "effect/Path";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 
-import type * as ServerConfig from "../config.ts";
+import * as ServerConfig from "../config.ts";
 import { auditUntrustedRepo } from "./untrustedGitConfig.ts";
-import { resolveSafeGitExecutable, validateUntrustedRepoPath } from "./untrustedPath.ts";
+import {
+  inspectPlannedFolder,
+  resolveSafeGitExecutable,
+  validateUntrustedRepoPath,
+} from "./untrustedPath.ts";
 
 const CREDENTIAL_NAMES: ReadonlySet<string> = new Set(HostProcess.GIT_CREDENTIAL_ENV_NAMES);
 
@@ -41,7 +45,8 @@ export const assertNoAmbientCredentials = Effect.gen(function* () {
 /**
  * Refuses a data folder anything has used. Saved projects and worktrees would open unaudited,
  * `t3 project` can add some while the server is stopped, an older `state.sqlite` is imported on
- * start, and turning Connect off would unlink an everyday home.
+ * start, and turning Connect off would unlink an everyday home. Only reads: preparing the folders
+ * deletes old uploads, which through a link would be someone else's.
  */
 const requireFreshState = Effect.fnUntraced(function* (
   config: ServerConfig.ServerConfig["Service"],
@@ -49,14 +54,29 @@ const requireFreshState = Effect.fnUntraced(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  // Git would follow a link here and put the worktrees outside the session's data folder.
-  yield* validateUntrustedRepoPath(config.stateDir);
-  yield* validateUntrustedRepoPath(config.worktreesDir);
-  const state = yield* fs.readDirectory(path.dirname(config.dbPath));
+  for (const folder of [
+    config.stateDir,
+    config.worktreesDir,
+    config.attachmentsDir,
+    config.logsDir,
+    config.providerLogsDir,
+    config.terminalLogsDir,
+    config.providerStatusCacheDir,
+  ]) {
+    yield* inspectPlannedFolder(folder);
+  }
+  const entries = (folder: string) =>
+    fs.readDirectory(folder).pipe(
+      Effect.catchIf(
+        ({ reason }) => reason._tag === "NotFound",
+        () => Effect.succeed([]),
+      ),
+    );
+  const state = yield* entries(path.dirname(config.dbPath));
   const used =
     state.some((name) => /^(?:state(?:v2)?\.sqlite|\.v2-import-)/iu.test(name)) ||
     (yield* fs.exists(claimPath)) ||
-    (yield* fs.readDirectory(config.worktreesDir)).length > 0;
+    (yield* entries(config.worktreesDir)).length > 0;
   if (!used) return;
   return yield* new UntrustedModeError({
     detail: `${config.baseDir} was used before. Pass --base-dir with a new folder.`,
@@ -127,6 +147,12 @@ export const enterUntrustedMode = Effect.fn("untrustedMode.enter")(function* (
 
   const platform = yield* HostProcess.Platform;
   yield* requireFreshState(config, claimPath);
+  yield* ServerConfig.ensureServerDirectories(config);
+  yield* fs.makeDirectory(config.cwd, { recursive: true });
+  yield* fs.makeDirectory(path.dirname(config.serverTracePath), { recursive: true });
+  // Again, now that both exist: Git would follow a link and put worktrees outside this folder.
+  yield* validateUntrustedRepoPath(config.stateDir);
+  yield* validateUntrustedRepoPath(config.worktreesDir);
 
   const rawPath = environment.PATH ?? environment.Path ?? environment.path ?? "";
   const delimiter = platform === "win32" ? ";" : ":";

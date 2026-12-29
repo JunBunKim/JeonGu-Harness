@@ -65,7 +65,12 @@ const runServerCommand = Effect.fnUntraced(function* (
   );
   const logLevel = yield* GlobalFlag.LogLevel;
   const selectAutomaticPort = yield* AutomaticPort.make.pipe(Effect.provide(ProcessRunner.layer));
-  const resolved = yield* resolveServerConfig(flags, logLevel, { ...options, selectAutomaticPort });
+  const resolved = yield* resolveServerConfig(flags, logLevel, {
+    ...options,
+    selectAutomaticPort,
+    // Untrusted mode checks the data folder before anything changes it, then prepares it itself.
+    prepareDirectories: untrustedRepo === undefined,
+  });
   const config =
     UntrustedMode === undefined || untrustedRepo === undefined
       ? resolved

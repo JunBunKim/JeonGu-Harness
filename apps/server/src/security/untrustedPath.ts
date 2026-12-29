@@ -170,13 +170,39 @@ export const inspectLocalPath = Effect.fnUntraced(function* (
   return canonicalRefusal === null ? canonical : yield* refuse(canonicalRefusal, raw);
 });
 
-/** Whether `folder` is `root` or below it; both are canonical. */
+/**
+ * Whether `folder` is `root` or below it. Both are canonical, so they are compared as written:
+ * `path.win32.relative` ignores case, which a case-sensitive volume does not.
+ */
 export const isInside = Effect.fnUntraced(function* (root: string, folder: string) {
-  const platform = yield* HostProcess.Platform;
-  const path = hostPath(platform === "win32");
-  const fold = (value: string) => (platform === "linux" ? value : value.toLowerCase());
-  const relative = path.relative(fold(root), fold(folder));
-  return relative.split(path.sep)[0] !== ".." && !path.isAbsolute(relative);
+  const { sep } = hostPath(yield* HostProcess.isWindows);
+  return folder === root || folder.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
+});
+
+/** Checks a folder that may not exist yet: its spelling first, then every part already on disk. */
+export const inspectPlannedFolder = Effect.fn("untrustedPath.inspectPlannedFolder")(function* (
+  raw: string,
+) {
+  const windows = yield* HostProcess.isWindows;
+  const path = hostPath(windows);
+  const refusal = lexicalRefusal(raw, windows);
+  if (refusal !== null) return yield* refuse(refusal, raw);
+  const { root } = path.parse(raw);
+  let existing = yield* inspectLocalPath(root, "folder");
+  for (const segment of raw.slice(root.length).split(path.sep).filter(Boolean)) {
+    const next = path.join(existing, segment);
+    const present = yield* readDisk(next, () =>
+      NodeFSP.lstat(next).then(
+        () => true,
+        (cause: NodeJS.ErrnoException) => {
+          if (cause.code === "ENOENT") return false;
+          throw cause;
+        },
+      ),
+    );
+    if (!present) return;
+    existing = yield* inspectLocalPath(next, "folder");
+  }
 });
 
 /** Accepts only an existing folder on a local drive with no link anywhere in its ancestry. */
@@ -223,15 +249,18 @@ export const scrubPathForUntrusted = Effect.fn("untrustedPath.scrubPath")(functi
   rawPath: string,
   repoRoot: UntrustedRepoPath,
 ) {
-  const windows = yield* HostProcess.isWindows;
+  const platform = yield* HostProcess.Platform;
+  const windows = platform === "win32";
   const path = hostPath(windows);
+  // Ignoring case can only leave out more folders here.
+  const fold = (value: string) => (platform === "linux" ? value : value.toLowerCase());
   const entries = rawPath
     .split(path.delimiter)
     .filter((entry) => (windows ? /^[a-z]:[\\/]/iu.test(entry) : path.isAbsolute(entry)));
   const folders = yield* Effect.forEach(entries, (entry) =>
     inspectLocalPath(entry, "folder").pipe(
       Effect.flatMap((folder) =>
-        Effect.map(isInside(repoRoot, folder), (inside) =>
+        Effect.map(isInside(fold(repoRoot), fold(folder)), (inside) =>
           inside || folder.includes(path.delimiter) ? null : folder,
         ),
       ),
