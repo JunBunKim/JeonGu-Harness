@@ -21,7 +21,7 @@ import {
   PullRequestOperationError,
 } from "@t3tools/contracts/pullRequest";
 import type { ServerProvider } from "@t3tools/contracts/server";
-import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { DEFAULT_SERVER_SETTINGS, ServerSettingsError } from "@t3tools/contracts/settings";
 import {
   SourceControlProviderKind,
   SourceControlProviderError as SourceControlProviderFailure,
@@ -723,6 +723,7 @@ function makeManager(input?: {
   textGeneration?: Partial<FakeGitTextGeneration>;
   providers?: ReadonlyArray<ServerProvider>;
   serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
+  settingsReadError?: ServerSettingsError;
   setupScriptRunner?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"];
   defaultBranchRead?: Deferred.Deferred<void>;
   gitCommands?: string[];
@@ -745,7 +746,15 @@ function makeManager(input?: {
     prefix: "t3-git-manager-test-",
   });
 
-  const layerServerSettings = ServerSettings.ServerSettingsService.layerTest(input?.serverSettings);
+  const settingsReadError = input?.settingsReadError;
+  const layerServerSettings = Layer.effect(
+    ServerSettings.ServerSettingsService,
+    Effect.map(ServerSettings.ServerSettingsService, (service) =>
+      settingsReadError === undefined
+        ? service
+        : { ...service, getSettings: Effect.fail(settingsReadError) },
+    ),
+  ).pipe(Layer.provide(ServerSettings.ServerSettingsService.layerTest(input?.serverSettings)));
 
   const gitCommands = input?.gitCommands;
   const gitSpawnGate = input?.gitSpawnGate;
@@ -881,6 +890,15 @@ function makeManager(input?: {
 }
 
 const asThreadId = (threadId: string) => threadId as ThreadId;
+
+const THREADS_TABLE = "orchestration_v2_projection_threads";
+
+/** Makes every later read of these tables fail, as a damaged database would. */
+const dropTables = (...tables: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* Effect.forEach(tables, (table) => sql`DROP TABLE ${sql(table)}`);
+  }).pipe(Effect.orDie);
 
 const layerGitManagerTest = GitVcsDriver.layer.pipe(
   Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-git-manager-test-" })),
@@ -2600,42 +2618,49 @@ it.layer(layerGitManagerTest, { buildPerTest: true, concurrent: true })("GitMana
     }),
   );
 
-  it.effect("uses an explicit project's provider settings for generated commit text", () =>
-    Effect.gen(function* () {
-      const repoDir = yield* makeTempDir("t3code-git-manager-");
-      yield* initRepo(repoDir);
-      NodeFS.writeFileSync(NodePath.join(repoDir, "README.md"), "hello\nproject\n");
-      const projectId = ProjectId.make("project:git-action-settings");
-      const disabledInstanceId = DEFAULT_SERVER_SETTINGS.textGenerationModelSelection.instanceId;
-      let generatedModelSelection:
-        | TextGeneration.CommitMessageGenerationInput["modelSelection"]
-        | undefined;
+  it.effect.each([
+    { lookups: "working", seed: Effect.void },
+    { lookups: "failing", seed: dropTables("projection_projects", THREADS_TABLE) },
+  ])(
+    "uses an explicit project's provider settings for commit text with $lookups lookups",
+    ({ seed }) =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "README.md"), "hello\nproject\n");
+        const projectId = ProjectId.make("project:git-action-settings");
+        const disabledInstanceId = DEFAULT_SERVER_SETTINGS.textGenerationModelSelection.instanceId;
+        let generatedModelSelection:
+          | TextGeneration.CommitMessageGenerationInput["modelSelection"]
+          | undefined;
 
-      const { manager } = yield* makeManager({
-        serverSettings: {
-          projectSettingsOverrides: {
-            [projectId]: {
-              providerInstances: { [disabledInstanceId]: { enabled: false } },
+        const { manager } = yield* makeManager({
+          seed,
+          serverSettings: {
+            projectSettingsOverrides: {
+              [projectId]: {
+                providerInstances: { [disabledInstanceId]: { enabled: false } },
+              },
             },
           },
-        },
-        textGeneration: {
-          generateCommitMessage: (input) => {
-            generatedModelSelection = input.modelSelection;
-            return Effect.succeed({ subject: "Use the project writer", body: "" });
+          textGeneration: {
+            generateCommitMessage: (input) => {
+              generatedModelSelection = input.modelSelection;
+              return Effect.succeed({ subject: "Use the project writer", body: "" });
+            },
           },
-        },
-      });
+        });
 
-      yield* manager.runStackedAction({
-        actionId: "test-project-action-settings",
-        cwd: repoDir,
-        action: "commit",
-        projectId,
-      });
+        yield* manager.runStackedAction({
+          actionId: "test-project-action-settings",
+          cwd: repoDir,
+          action: "commit",
+          threadId: asThreadId("thread:git-action-settings"),
+          projectId,
+        });
 
-      expect(generatedModelSelection?.instanceId).toBe(ProviderInstanceId.make("claudeAgent"));
-    }),
+        expect(generatedModelSelection?.instanceId).toBe(ProviderInstanceId.make("claudeAgent"));
+      }),
   );
 
   it.effect.each([undefined, ["README.md"]])(
@@ -5496,6 +5521,91 @@ it.layer(layerGitManagerTest, { buildPerTest: true, concurrent: true })("GitMana
         expect(
           (yield* runGit(repoDir, ["rev-parse", "--abbrev-ref", "@{upstream}"])).stdout.trim(),
         ).toBe("origin/feature/pr-local-upstream");
+      }),
+  );
+
+  it.effect.each([
+    { failure: "nothing", honored: [true, true, true] },
+    { failure: "the project lookup", honored: [false, false, false] },
+    // Only the pull request names a thread, so only it depends on that lookup.
+    { failure: "the thread lookup", honored: [true, true, false] },
+    { failure: "the settings read", honored: [false, false, false] },
+  ])(
+    "a repository's submodule opt-in is ignored when settings are unknown: $failure fails",
+    ({ failure, honored }) =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        NodeFS.writeFileSync(NodePath.join(repoDir, ".gitmodules"), "# none registered\n");
+        NodeFS.writeFileSync(
+          NodePath.join(repoDir, "t3.json"),
+          '{ "worktreeSubmodules": "recursive" }\n',
+        );
+        yield* runGit(repoDir, ["add", ".gitmodules", "t3.json"]);
+        yield* runGit(repoDir, ["commit", "-m", "Opt in to submodules"]);
+        yield* runGit(repoDir, ["branch", "feature/submodules"]);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+        yield* runGit(repoDir, ["push", "origin", "main", "feature/submodules"]);
+
+        const gitCommands: string[] = [];
+        const { manager } = yield* makeManager({
+          gitCommands,
+          serverSettings: {
+            projectSettingsOverrides: {
+              [ProjectId.make("project:no-submodules")]: { worktreeSubmodules: "none" },
+            },
+          },
+          ...(failure === "the project lookup" ? { seed: dropTables("projection_projects") } : {}),
+          ...(failure === "the thread lookup" ? { seed: dropTables(THREADS_TABLE) } : {}),
+          ...(failure === "the settings read"
+            ? {
+                settingsReadError: new ServerSettingsError({
+                  settingsPath: "settings.json",
+                  operation: "read-file",
+                }),
+              }
+            : {}),
+          providerScenario: {
+            pullRequest: {
+              number: 88,
+              title: "Submodules",
+              url: "https://github.com/pingdotgg/codething-mvp/pull/88",
+              baseRefName: "main",
+              headRefName: "feature/submodules",
+              state: "open",
+              isCrossRepository: false,
+            },
+          },
+        });
+        const checksOutSubmodules = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          Effect.sync(() => gitCommands.splice(0)).pipe(
+            Effect.andThen(effect),
+            Effect.map(() => gitCommands.some((args) => args.includes("submodule init"))),
+          );
+        const worktreePath = NodePath.join(yield* makeTempDir("t3code-git-worktrees-"), "created");
+
+        expect([
+          yield* checksOutSubmodules(
+            manager.createWorktree({
+              cwd: repoDir,
+              refName: "main",
+              newRefName: "feature/created",
+              path: worktreePath,
+            }),
+          ),
+          yield* checksOutSubmodules(
+            manager.updateWorktreeSubmodules({ cwd: repoDir, worktreePath }),
+          ),
+          yield* checksOutSubmodules(
+            preparePullRequestThread(manager, {
+              cwd: repoDir,
+              reference: "88",
+              mode: "worktree",
+              threadId: asThreadId("thread:submodules"),
+            }),
+          ),
+        ]).toEqual(honored);
       }),
   );
 

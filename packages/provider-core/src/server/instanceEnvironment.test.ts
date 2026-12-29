@@ -128,7 +128,7 @@ describe("mergeProviderInstanceEnvironment", () => {
   );
 
   it.live(
-    "keeps the AppImage runtime and inherited SSH_AUTH_SOCK/GITHUB_TOKEN out of an extendEnv spawn",
+    "keeps the AppImage runtime and inherited SSH_AUTH_SOCK/GITHUB_TOKEN/GH_TOKEN out of an extendEnv spawn",
     () =>
       Effect.gen(function* () {
         const runtime = {
@@ -139,6 +139,7 @@ describe("mergeProviderInstanceEnvironment", () => {
           LD_LIBRARY_PATH: `${appDir}/usr/lib`,
           SSH_AUTH_SOCK: "/tmp/host-agent.sock",
           GITHUB_TOKEN: "ghp_host_secret",
+          GH_TOKEN: "gho_host_secret",
         };
         const keys = Object.keys(runtime);
         yield* Effect.acquireRelease(
@@ -190,15 +191,17 @@ describe("mergeProviderInstanceEnvironment", () => {
   );
 
   it.effect(
-    "strips inherited SSH_AUTH_SOCK and GITHUB_TOKEN while keeping explicit overrides",
+    "strips inherited SSH_AUTH_SOCK, GITHUB_TOKEN and GH_TOKEN while keeping explicit overrides",
     () =>
       Effect.gen(function* () {
         const base = {
           PATH: "/bin",
           SSH_AUTH_SOCK: "/tmp/host-agent.sock",
           GITHUB_TOKEN: "ghp_host",
+          GH_TOKEN: "gho_host",
           ssh_auth_sock: "/tmp/lower-agent.sock",
           GitHub_Token: "ghp_mixed",
+          Gh_Token: "gho_mixed",
         };
         const posixDefault = yield* mergeProviderInstanceEnvironment(undefined, base).pipe(
           Effect.provideService(HostProcess.Platform, "linux"),
@@ -207,6 +210,7 @@ describe("mergeProviderInstanceEnvironment", () => {
           PATH: "/bin",
           ssh_auth_sock: "/tmp/lower-agent.sock",
           GitHub_Token: "ghp_mixed",
+          Gh_Token: "gho_mixed",
         });
         expect("SSH_AUTH_SOCK" in posixDefault && posixDefault.SSH_AUTH_SOCK === undefined).toBe(
           true,
@@ -214,18 +218,20 @@ describe("mergeProviderInstanceEnvironment", () => {
         expect("GITHUB_TOKEN" in posixDefault && posixDefault.GITHUB_TOKEN === undefined).toBe(
           true,
         );
+        expect("GH_TOKEN" in posixDefault && posixDefault.GH_TOKEN === undefined).toBe(true);
 
         const winDefault = yield* mergeProviderInstanceEnvironment(undefined, base).pipe(
           Effect.provideService(HostProcess.Platform, "win32"),
         );
         expect(winDefault).toEqual({ PATH: "/bin" });
-        for (const key of ["SSH_AUTH_SOCK", "GITHUB_TOKEN", "ssh_auth_sock", "GitHub_Token"]) {
+        for (const key of Object.keys(base).filter((name) => name !== "PATH")) {
           expect(key in winDefault && winDefault[key] === undefined).toBe(true);
         }
 
         const explicitOverride = yield* mergeProviderInstanceEnvironment(
           [
             { name: "GitHub_Token", value: "ghp_explicit", sensitive: true },
+            { name: "GH_TOKEN", value: "gho_explicit", sensitive: true },
             {
               name: "SSH_AUTH_SOCK",
               value: {
@@ -237,7 +243,11 @@ describe("mergeProviderInstanceEnvironment", () => {
           ],
           base,
         ).pipe(Effect.provideService(HostProcess.Platform, "win32"));
-        expect(explicitOverride).toEqual({ PATH: "/bin", GITHUB_TOKEN: "ghp_explicit" });
+        expect(explicitOverride).toEqual({
+          PATH: "/bin",
+          GITHUB_TOKEN: "ghp_explicit",
+          GH_TOKEN: "gho_explicit",
+        });
         expect(
           "SSH_AUTH_SOCK" in explicitOverride && explicitOverride.SSH_AUTH_SOCK === undefined,
         ).toBe(true);
