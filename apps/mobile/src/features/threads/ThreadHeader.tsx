@@ -8,12 +8,17 @@ import {
   threadTitleActions,
   threadTitleDeadline,
 } from "@t3tools/client-runtime/state/thread-list";
+import {
+  connectedUntrustedModeState,
+  untrustedModeAlert,
+} from "@t3tools/client-runtime/untrusted-mode";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import * as Dialog from "../../components/ui/Dialog";
+import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { shellEnvironment } from "../../state/shell";
 import {
@@ -64,6 +69,10 @@ export function ThreadHeader(props: {
   const terminalMenu = threadTerminalMenu(props.gitControls, m);
   const environmentId = EnvironmentId.make(String(props.gitControls.environmentId));
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const untrustedMode = useAtomValue(
+    environmentPresentations.presentationAtom(environmentId),
+    connectedUntrustedModeState,
+  );
   const denied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
   const thread = !denied && serverConfig ? props.thread : undefined;
   const triage = useThreadListActions();
@@ -128,6 +137,15 @@ export function ThreadHeader(props: {
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
   const actions: AppBarAction[] = [];
+  // First, since a narrow Android bar keeps only its first action out of the overflow menu.
+  if (untrustedMode) {
+    const details = untrustedModeAlert(untrustedMode, m);
+    actions.push({
+      accessibilityLabel: details.title,
+      icon: "exclamationmark.shield.fill",
+      onPress: () => Dialog.alert(details.title, details.message),
+    });
+  }
   if (props.hasThreadCwd) {
     actions.push({
       accessibilityLabel: filesVisible ? gt`Close files` : gt`Open files`,

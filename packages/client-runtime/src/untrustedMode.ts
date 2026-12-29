@@ -1,6 +1,6 @@
 import type { ServerConfig, ServerUntrustedModeState } from "@t3tools/contracts/server";
 import { normalizeProjectPathForDispatch } from "@t3tools/shared/path";
-import { msg } from "gt-i18n";
+import { msg, type M } from "gt-i18n";
 
 import {
   documentsWorkFolderHeadingLabel,
@@ -33,6 +33,30 @@ export function getUntrustedModeState(
   config: UntrustedConfig | null | undefined,
 ): ServerUntrustedModeState | null {
   return isUntrustedMode(config) ? config.untrustedMode : null;
+}
+
+/** Null while the environment is offline, when its cached config may be out of date. */
+export function connectedUntrustedModeState(
+  presentation: {
+    readonly connection: { readonly phase: string };
+    readonly serverConfig: UntrustedConfig | null;
+  } | null,
+): ServerUntrustedModeState | null {
+  return presentation?.connection.phase === "connected"
+    ? getUntrustedModeState(presentation.serverConfig)
+    : null;
+}
+
+/** The session's limits as one alert, for a chat header with no room for a section. */
+export function untrustedModeAlert(state: ServerUntrustedModeState, resolve: M) {
+  return {
+    title: resolve(UNTRUSTED_MODE_COPY.title),
+    message: [
+      resolve(UNTRUSTED_MODE_COPY.description),
+      `${resolve(UNTRUSTED_MODE_COPY.repositoryLabel)}\n${state.repositoryPath}`,
+      `${resolve(UNTRUSTED_MODE_COPY.submodulesLabel)}\n${resolve(UNTRUSTED_MODE_COPY.submodulesLocked)}`,
+    ].join("\n\n"),
+  };
 }
 
 /** The audited folder's own name; a drive or filesystem root keeps its whole path. */

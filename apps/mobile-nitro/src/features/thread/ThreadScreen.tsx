@@ -64,6 +64,10 @@ import {
   type WorkRowCopyCoordinator,
   threadFeedRunIsUnsettled,
 } from "@t3tools/client-runtime/work-log/thread-feed";
+import {
+  connectedUntrustedModeState,
+  untrustedModeAlert,
+} from "@t3tools/client-runtime/untrusted-mode";
 import { resolveUserMessageGrouping } from "@t3tools/client-runtime/user-message";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
@@ -148,6 +152,7 @@ import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { type Theme, useTheme } from "../../ui/theme.ts";
 import {
+  alert,
   confirm,
   copyText,
   isListScrolling,
@@ -601,6 +606,11 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     shell.archivedAt === null &&
     threadCanChangeProject(shell);
   const hostPressure = useThreadHostPressureNote(environmentId, threadId);
+  const untrustedMode = useAtomValue(
+    environmentPresentations.presentationAtom(environmentId),
+    connectedUntrustedModeState,
+  );
+  const untrustedDetails = untrustedMode === null ? null : untrustedModeAlert(untrustedMode, m);
 
   const { cwd } = useThreadWorkspace(threadRef);
   const activeInspectorMode: ThreadInspectorMode = (() => {
@@ -1143,6 +1153,15 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             systemImage: "arrow.up.left.and.arrow.down.right",
           },
         ]),
+    ...(untrustedDetails === null
+      ? []
+      : [
+          {
+            id: "untrusted-session",
+            title: untrustedDetails.title,
+            systemImage: "exclamationmark.shield.fill",
+          },
+        ]),
     ...(hostPressure === null
       ? []
       : [
@@ -1420,6 +1439,8 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                       inspectorPreview?.onBackToAgents?.();
                     } else if (id === "maximize") {
                       inspectorPreview?.onMaximize();
+                    } else if (id === "untrusted-session" && untrustedDetails !== null) {
+                      alert(untrustedDetails.title, untrustedDetails.message);
                     } else if (id === "host-pressure" && hostPressure !== null) {
                       showThreadHostPressureNote(hostPressure);
                     } else if (id === "devices") {

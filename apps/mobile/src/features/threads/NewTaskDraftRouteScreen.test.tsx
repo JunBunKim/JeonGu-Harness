@@ -2,7 +2,10 @@ import type { ReactNode } from "react";
 import { act, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
+
+import type { AppBarProps } from "../../components/ui/AppBar.types";
 
 interface Snapshot {
   readonly projects: ReadonlyArray<{
@@ -40,6 +43,7 @@ const harness = vi.hoisted(() => {
     layout: { deferThreadSelectionUntil: () => undefined },
     navigation: { goBack: () => undefined },
     preventContext: { preventedRoutes: {} },
+    presentation: null as unknown,
   };
 });
 
@@ -54,7 +58,16 @@ vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
-vi.mock("../../components/ui/AppBar", () => ({ AppBar: () => null }));
+vi.mock("../../components/ui/AppBar", () => ({
+  AppBar: ({ actions = [] }: Pick<AppBarProps, "actions">) =>
+    actions.map((action) => (
+      <button
+        key={action.accessibilityLabel}
+        aria-label={action.accessibilityLabel}
+        onClick={action.onPress}
+      />
+    )),
+}));
 vi.mock("../layout/workspace/useAndroidWorkspaceNavigation", () => ({
   useWorkspaceBackNavigation: () => () => undefined,
 }));
@@ -80,6 +93,27 @@ vi.mock("./checkout-new-task-branch", () => ({ checkoutNewTaskBranch: harness.ch
 // (a second checkout) instead of on an unmockable import.
 vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
   useAdaptiveWorkspaceLayout: () => harness.layout,
+  useWorkspacePaneState: () => ({ panes: { auxiliaryPaneVisible: false, contentPaneWidth: 390 } }),
+}));
+vi.mock("../../state/server", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const config = Atom.make(null);
+  return { serverEnvironment: { configValueAtom: () => config } };
+});
+vi.mock("../../state/presentation", () => ({
+  environmentPresentations: { presentationAtom: () => harness.presentation },
+}));
+vi.mock("../../state/shell", () => ({ shellEnvironment: { openInEditor: {} } }));
+vi.mock("../../state/session", () => ({
+  readEnvironmentScope: () => true,
+  useEnvironmentScope: () => true,
+  useEnvironmentScopeDenied: () => false,
+}));
+vi.mock("../home/useThreadListActions", () => ({ useThreadListActions: () => ({}) }));
+vi.mock("./CustomSnoozeSheet", () => ({ CustomSnoozeSheet: () => null }));
+vi.mock("./ThreadGitControls", () => ({
+  threadTerminalMenu: () => null,
+  useThreadGitMenuDefinition: () => null,
 }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => harness.checkout }));
 vi.mock("../../state/entities", () => ({ useProjects: () => useSnapshot().projects }));
@@ -100,7 +134,9 @@ vi.mock("@react-navigation/native", () => ({
   usePreventRemoveContext: () => harness.preventContext,
 }));
 
+import * as Dialog from "../../components/ui/Dialog";
 import { NewTaskDraftRouteScreen } from "./NewTaskDraftRouteScreen";
+import { ThreadHeader } from "./ThreadHeader";
 
 const project = { environmentId: "env-1", id: "project-1", workspaceRoot: "/repo" };
 const connected: Snapshot["catalog"] = {
@@ -139,4 +175,41 @@ it("hands the draft screen the same project ref across re-renders", async () => 
   // A stable ref lets the compiled screen skip re-rendering the draft screen at all; an unstable
   // one re-renders it with a second ref.
   expect(new Set(harness.draftProjectRefs).size).toBe(1);
+});
+
+it("the chat header explains an untrusted session and stays unmarked otherwise", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  const labels = (phase: string, serverConfig: object) => {
+    harness.presentation = Atom.make({ connection: { phase }, serverConfig });
+    act(() =>
+      root.render(
+        <ThreadHeader
+          key={`${phase}:${JSON.stringify(serverConfig)}`}
+          title="Thread"
+          subtitle="Project"
+          hasThreadCwd
+          cwd={null}
+          inspectorMode={null}
+          onOpenFilesInspector={() => {}}
+          gitControls={{ environmentId: "env-1", canOpenFiles: true } as never}
+        />,
+      ),
+    );
+    return [...container.querySelectorAll("button")].map((button) => button.ariaLabel);
+  };
+  const untrustedMode = { repositoryPath: "/audited/acme-site", worktreeSubmodulesLocked: "none" };
+
+  expect(labels("connected", {})).toEqual(["Open files"]);
+  expect(labels("offline", { untrustedMode })).toEqual(["Open files"]);
+  expect(labels("connected", { untrustedMode })).toEqual(["Untrusted session", "Open files"]);
+
+  act(() => container.querySelector("button")!.click());
+  const [title, message] = vi.mocked(Dialog.alert).mock.lastCall!;
+  expect(title).toBe("Untrusted session");
+  expect(message).toContain("accepts connections only from the computer it runs on");
+  expect(message).toContain("/audited/acme-site");
+  expect(message).toContain("Locked off (none)");
 });

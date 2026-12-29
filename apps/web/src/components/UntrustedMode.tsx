@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import {
   UNTRUSTED_MODE_COPY,
-  getUntrustedModeState,
+  connectedUntrustedModeState,
   untrustedModeRepositoryName,
   untrustedModeSections,
 } from "@t3tools/client-runtime/untrusted-mode";
@@ -26,11 +26,10 @@ function RepositoryPath({ path }: { readonly path: string }) {
 
 /** Marks a chat whose environment is an untrusted session, with its limits one press away. */
 export function UntrustedModeBadge({ environmentId }: { readonly environmentId: EnvironmentId }) {
-  const presentation = useAtomValue(environmentPresentations.presentationAtom(environmentId));
-  const state =
-    presentation?.connection.phase === "connected"
-      ? getUntrustedModeState(presentation.serverConfig)
-      : null;
+  const state = useAtomValue(
+    environmentPresentations.presentationAtom(environmentId),
+    connectedUntrustedModeState,
+  );
   return state === null ? null : <UntrustedModePopover state={state} />;
 }
 
