@@ -15,6 +15,7 @@ import { isWslSettingsRowVisible } from "./ConnectionsSettings.logic";
 import { isProviderSettingsEnvironmentAvailable } from "@t3tools/client-runtime/provider-instance-settings";
 import {
   filterAvailableSettingsSearchItems,
+  getDocumentsWorkFolderSearchAvailability,
   getThreadAutoSettlementSearchAvailability,
 } from "./settingsSearch";
 
@@ -51,6 +52,8 @@ export function useAvailableSettingsSearchItems() {
         environment.connection.phase === "connected" &&
         environment.serverConfig?.environment.capabilities.deleteOldToolCalls === true,
     ) === true;
+  const hasDocumentsWorkFolderEnvironment =
+    getDocumentsWorkFolderSearchAvailability(environments).eligibleEnvironmentIds.length > 0;
   const hasAgentFeedbackEnvironment =
     environments.some(
       (environment) =>
@@ -96,6 +99,7 @@ export function useAvailableSettingsSearchItems() {
     hasPeerLinkHost,
     hasFastWorktreeCheckoutEnvironment,
     hasDeleteOldToolCallsEnvironment,
+    hasDocumentsWorkFolderEnvironment,
     hasAgentFeedbackEnvironment,
     hasTextGeneratorsEnvironment,
     hasPrimaryEnvironment: primaryEnvironmentId !== null,

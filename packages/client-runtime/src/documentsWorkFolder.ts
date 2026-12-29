@@ -15,7 +15,7 @@ import {
 export const DOCUMENTS_WORK_FOLDER_COPY = {
   title: msg("Documents work folder"),
   description: msg(
-    "When set, agents can't add new files or folders directly to Documents and must put them in this folder instead. Leave it empty to turn this rule off. Other protections always stay on.",
+    "When set, Claude and Antigravity can't add new files or folders directly to Documents and must put them in this folder instead. Leave it empty to turn this rule off. Other protections always stay on.",
   ),
   fieldLabel: msg("Folder name"),
   placeholder: msg("e.g. Work"),
@@ -25,7 +25,7 @@ export const DOCUMENTS_WORK_FOLDER_COPY = {
     "Enter the name of one folder inside Documents, without slashes, colons, control characters, or a dot at the end.",
   ),
   unconfirmed: msg(
-    "JeonGu could not confirm this setting, so protection fails closed and may block agents until it is saved again or JeonGu restarts.",
+    "JeonGu could not confirm this setting, so protection fails closed and may block Claude and Antigravity until it is saved again or JeonGu restarts.",
   ),
   readOnly: msg("This connection can't change this environment's settings."),
 } as const;
