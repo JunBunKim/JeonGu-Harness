@@ -20,6 +20,7 @@ it.each([
   ["no session duration", "codex", [unstated("primary", "session", 97)], ["full", null, null]],
   ["no monthly duration", "cursor", [unstated("autoPercentUsed", "monthly", 97)], ["low", 3, soon]],
   ["no duration or kind", "grok", [unstated("plan", "other", 97)], ["low", 3, soon]],
+  ["a fraction left", "codex", [unstated("m", "monthly", 95.5)], ["low", 4.5, soon]],
   ["two long", "codex", [unstated("m", "monthly", 50, later), weekly], ["full", 50, soon]],
 ])("quota comes from long windows: %s", (_name, driver, windows, expected) => {
   const provider = { instanceId: "a", driver, auth: {}, usageLimits: { windows } } as never;

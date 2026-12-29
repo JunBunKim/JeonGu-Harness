@@ -27,15 +27,16 @@ export interface ReviewRoute extends AccountRoute {
   /** Null leaves the effort at the model's default. */
   readonly effort: string | null;
   readonly short: boolean;
-  /** The tier does not list this family; the route comes from the nearest tier that does. */
+  /** The tier has no route for this family; this one comes from the nearest tier that does. */
   readonly standIn: boolean;
 }
 
 const EFFORT_OPTION = /^(effort|reasoningEffort|thought_level)$/;
 const ranked = <Route extends AccountRoute>(routes: Route[], prefer: "soonest" | "most") =>
-  routes.toSorted(
-    (a, b) => compareQuota(a, b, prefer) || (a.providerInstanceId < b.providerInstanceId ? -1 : 1),
-  );
+  routes.toSorted((a, b) => {
+    const [idA, idB] = [a.providerInstanceId, b.providerInstanceId];
+    return compareQuota(a, b, prefer) || Number(idA > idB) - Number(idA < idB);
+  });
 const modelFamily = (model: string) => familyOf(null, null, model);
 
 /** Usable accounts of each separately metered allowance (`bucket`), soonest-expiring quota first. */
@@ -56,21 +57,24 @@ export function computeAccountRouting({ sources, now, ...input }: RoutingInput) 
     const names = new Set(limiting.map(({ id }) => id.slice(U.SCOPED_WINDOW_PREFIX.length)));
     return [...names].toSorted().join("+") || null;
   };
+  // An instance that lists no models accepts any its driver serves, so it joins every bucket.
+  const named = (slug: string) => ({ slug, name: slug, isCustom: false, capabilities: null });
+  const scoped = scopes.map(({ id }) => named(`claude-${id.slice(U.SCOPED_WINDOW_PREFIX.length)}`));
+  const listed = providers.flatMap((p) => (p.driver === "claudeAgent" ? p.models : []));
+  const unlisted = new Map<string, ReadonlyArray<ServerProviderModel>>([
+    ["antigravity", [named("gemini-"), named("claude-")]],
+    ["claudeAgent", [named("claude-"), ...scoped, ...listed]],
+  ]);
   const members = providers.flatMap((provider) => {
-    const { driver, models, instanceId: providerInstanceId } = provider;
-    const member = (bucket: string | null, pool: ServerProvider, model: string | null = null) => {
-      const quota = summarizeProviderQuota(pool, sources, now, model);
+    const { driver, instanceId: providerInstanceId } = provider;
+    const served = provider.models.length ? provider.models : (unlisted.get(driver) ?? []);
+    const buckets = Map.groupBy(served, ({ slug }) => bucketOf(driver, slug));
+    if (served.length === 0) buckets.set(null, []);
+    return [...buckets].flatMap(([bucket, models]) => {
+      if (bucket === undefined) return [];
+      const quota = summarizeProviderQuota({ ...provider, models }, sources, now);
       return { driver, bucket, account: { providerInstanceId, ...quota } };
-    };
-    // An instance that lists no models still accepts a named one.
-    if (models.length === 0) {
-      if (driver !== "antigravity") return member(null, provider);
-      return [member("gemini", provider, "gemini-"), member("3p", provider, "claude-")];
-    }
-    return [...Map.groupBy(models, ({ slug }) => bucketOf(driver, slug))].flatMap(
-      ([bucket, listed]) =>
-        bucket === undefined ? [] : member(bucket, { ...provider, models: listed }),
-    );
+    });
   });
   return [...Map.groupBy(members, ({ driver, bucket }) => `${driver}:${bucket}`).values()]
     .filter((group) => group.length > 1)
@@ -89,7 +93,8 @@ const acceptsEffort = (
   effort: string | null,
 ) => {
   if (effort === null) return !row?.requireExplicitEffort;
-  if (row && !row.allowedEfforts.includes(effort)) return false;
+  const allowed = row?.lockedEffort === undefined ? row?.allowedEfforts : [row.lockedEffort];
+  if (allowed?.includes(effort) === false) return false;
   const id = row?.effortOption;
   const offers = (option: ProviderOptionDescriptor) =>
     option.type === "select" &&
@@ -109,14 +114,17 @@ export function computeReviewRouting(
   },
 ): ReadonlyArray<ReviewRoute> {
   const { author, policy } = input;
-  const familyOfThread = ({ instanceId, model }: Exclude<typeof author, string>) => {
+  /** The family that runs and the one `proposalReview` reads from the raw selection. */
+  const familiesOf = ({ instanceId, model }: Exclude<typeof author, string>) => {
     const provider = input.providers.find((candidate) => candidate.instanceId === instanceId);
     const slug = U.findCatalogModel(provider?.models ?? [], model)?.slug ?? model;
     // Antigravity's default can be any family, so an unresolved one has no known reviewer.
-    return slug === ANTIGRAVITY_DEFAULT_MODEL ? null : familyOf(provider?.driver, instanceId, slug);
+    if (slug === ANTIGRAVITY_DEFAULT_MODEL) return [null];
+    return [familyOf(provider?.driver, instanceId, slug), familyOf(null, instanceId, model)];
   };
-  const authorFamily = typeof author === "string" ? author : familyOfThread(author);
-  if (authorFamily === null) return [];
+  const [resolved, ...raw] = typeof author === "string" ? [author] : familiesOf(author);
+  if (!resolved) return [];
+  const authorFamilies = new Set([resolved, ...raw]);
   const providers = input.providers.filter(input.canDispatch);
 
   /** The first of `choices` that dispatch accepts on the instance, unless its quota is out. */
@@ -129,7 +137,7 @@ export function computeReviewRouting(
     for (const [name = "", wanted] of choices) {
       const found = U.findCatalogModel(models, name);
       const family = found ? modelFamily(found.slug) : null;
-      if (!found || family === null || family === authorFamily) continue;
+      if (!found || family === null || authorFamilies.has(family)) continue;
       const model = found.slug;
       const row = DispatchPolicy.policyRow(policy, driver, model);
       const effort = wanted ?? row?.lockedEffort ?? null;
@@ -158,24 +166,25 @@ export function computeReviewRouting(
   }
 
   return reviewTiers.flatMap((tier) => {
-    const families = new Set<Family>([authorFamily]);
     const nearest = [...tiers.values()].toSorted(
       (a, b) => Math.abs(a.tier - tier) - Math.abs(b.tier - tier) || a.tier - b.tier,
     );
-    const picks = nearest.flatMap((source) =>
-      [...source.models.values()].flatMap((route) => {
-        const family = modelFamily(route.model);
-        if (family === null || families.has(family)) return [];
-        families.add(family);
+    const picks: ReviewRoute[] = [];
+    for (const source of nearest) {
+      const flags = { tier, standIn: source.tier !== tier };
+      const settled = new Set(picks.map(({ family }) => family));
+      const routes = [...source.models.values()].flatMap((route) => {
         const { model, effort, fallbackModel, fallbackEffort = null } = route;
         const choices = [[model, effort] as const, [fallbackModel, fallbackEffort] as const];
-        const flags = { tier, standIn: source.tier !== tier };
-        const accounts = providers.flatMap((provider) => candidate(provider, choices, flags));
-        const healthy = accounts.filter(({ short }) => !short);
-        const [pick] = healthy.length ? ranked(healthy, "soonest") : ranked(accounts, "most");
-        return pick ?? [];
-      }),
-    );
+        return providers.flatMap((provider) => candidate(provider, choices, flags));
+      });
+      const open = routes.filter(({ family }) => !settled.has(family));
+      for (const family of Map.groupBy(open, (route) => route.family).values()) {
+        const healthy = family.filter(({ short }) => !short);
+        const best = healthy.length ? ranked(healthy, "soonest") : ranked(family, "most");
+        picks.push(...best.slice(0, 1));
+      }
+    }
     // A healthy listed family, then a healthy stand-in, then whichever can still run.
     const order = picks.map((pick) => (pick.short ? 2 : pick.standIn ? 1 : 0));
     const first = picks.filter((_pick, index) => order[index] === Math.min(...order));

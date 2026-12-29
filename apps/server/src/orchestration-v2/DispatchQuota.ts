@@ -47,7 +47,8 @@ function windowQuota(w: Window, now: number): Pool {
   // Cursor, Antigravity and HTTP sources can omit the duration; only a session is short then.
   const long = w.windowDurationMins ? w.windowDurationMins >= 24 * 60 : w.kind !== "session";
   if (!long) return { ...UNKNOWN, state: out ? "out" : "full" };
-  const rem = U.remainingPercent(w);
+  // `U.remainingPercent` rounds for display, which would blur thresholds and ranking.
+  const rem = 100 - Math.max(0, Math.min(100, w.usedPercent));
   const usable = rem < 5 ? "low" : rem <= 20 || U.paceOf(w, now) === "ahead" ? "tight" : "full";
   const resetsAt = reset === null ? null : (w.resetsAt ?? null);
   return { state: out ? "out" : usable, remainingPercent: rem, resetsAt };
