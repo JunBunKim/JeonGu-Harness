@@ -14,14 +14,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 
-import {
-  changedInputCategories,
-  compactStepOutput,
-  comparisonBase,
-  runSteps,
-  type InputCategoryDigests,
-  type Step,
-} from "./check-changed.ts";
+import { compactStepOutput, comparisonBase, runSteps, type Step } from "./check-changed.ts";
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 
 describe("check:changed", () => {
@@ -216,8 +209,11 @@ function launcherFixture() {
     "scripts/check-changed.ts",
     "scripts/check-changed-command.ts",
     "scripts/lib/cached-tests.ts",
+    "scripts/lib/known-failures.ts",
     "scripts/lib/windows-workload.ts",
     "scripts/lib/workload-memory.ts",
+    "scripts/readiness.ts",
+    "scripts/shared-store.ts",
     ".github/scripts/ci-changes.cjs",
     "oxlint-plugin-t3code/allowlistMonotonic.ts",
   ]) {
@@ -228,6 +224,7 @@ function launcherFixture() {
   write("package.json", JSON.stringify({ type: "module" }));
   write("packages/example/package.json", JSON.stringify({ name: "example" }));
   write("packages/web/package.json", JSON.stringify({ name: "@t3tools/web" }));
+  write("packages/marketing/package.json", JSON.stringify({ name: "@t3tools/marketing" }));
   const source = "packages/example/space & (draft) %PATH% ! 研究.ts";
   write(source, "export const value = 1;\n");
   write(
@@ -444,21 +441,6 @@ it("extracts the first diagnostic line in compactStepOutput and handles non-diag
   expect(split).toContain("14 lines omitted");
 });
 
-it("names changed cache categories", () => {
-  const base: InputCategoryDigests = {
-    tracked: "a",
-    untracked: "a",
-    generated: "a",
-    declarations: "a",
-    env: "a",
-    install: "a",
-  };
-  expect(changedInputCategories(base, { ...base, declarations: "b", generated: "b" })).toEqual([
-    "generated files",
-    "declarations",
-  ]);
-});
-
 it("--compact omits passing step output, shows failing diagnostics, preserves exit code, and reports cache status", () => {
   using project = launcherFixture();
   project.write(project.source, "export const value = 2;\n");
@@ -484,6 +466,98 @@ it("--compact omits passing step output, shows failing diagnostics, preserves ex
   expect(cached.status, cached.stdout + cached.stderr).toBe(0);
   expect(cached.stdout).toContain("Nothing changed since the last passing run.");
   expect(cached.stdout).toContain("  cache: hit");
+});
+
+it("turns a run of listed tests into a pass only when each fails with its listed error", () => {
+  const root = NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-known-")));
+  const write = (file: string, content: string) =>
+    NodeFS.writeFileSync(NodePath.join(root, file), content);
+  try {
+    NodeFS.cpSync(NodePath.join(import.meta.dirname, "lib"), NodePath.join(root, "scripts/lib"), {
+      recursive: true,
+      filter: (path) => !path.endsWith(".test.ts"),
+    });
+    write("package.json", JSON.stringify({ type: "module" }));
+    NodeFS.mkdirSync(NodePath.join(root, "node_modules"));
+    for (const name of ["effect", "vite-plus"]) {
+      NodeFS.symlinkSync(
+        NodeFS.realpathSync(NodePath.join(import.meta.dirname, "node_modules", name)),
+        NodePath.join(root, "node_modules", name),
+        "junction",
+      );
+    }
+    write(
+      "a.test.ts",
+      `import { afterAll, it } from "vite-plus/test";
+       const kind = process.env.KIND;
+       const type = kind === "other type" ? kind : "timeout";
+       if (kind === "hook") afterAll(() => { throw new Error("hook"); });
+       it("listed", () => {
+         if (kind === "killed") process.kill(process.pid, "SIGKILL");
+         if (kind === "passes") return;
+         throw Object.assign(new Error("refused"), { type });
+       });
+       it.each([1, 2])("twice", () => { throw Object.assign(new Error("refused"), { type }); });
+       it("not listed", () => { throw new Error("must not run"); });`,
+    );
+    write("node_modules/b.test.ts", "export {};");
+    const error = [
+      "Error: refused",
+      "{",
+      "  constructor: 'Function<Error>',",
+      "  toString: 'Function<toString>',",
+      "  type: 'timeout'",
+      "}",
+      'at throw Object.assign(new Error("refused"), { type });',
+    ];
+    const vp = "node_modules/vite-plus/bin/vp";
+    const run = (kind: string, reporter: string, ...args: ReadonlyArray<string>) =>
+      NodeChildProcess.spawnSync(
+        process.execPath,
+        [vp, "test", "run", `--reporter=./scripts/lib/${reporter}.ts`, ...args],
+        { cwd: root, encoding: "utf8", env: { ...env, CI: "1", KIND: kind } },
+      );
+    const list = (test: string) =>
+      write(
+        "scripts/known-failures.windows.json",
+        JSON.stringify([{ file: "a.test.ts", test, why: "Windows", error }]),
+      );
+    const listed = (kind: string, ...args: ReadonlyArray<string>) =>
+      run(kind, "known-failures-reporter", "a.test.ts", "-t", "^(?:listed)$", ...args);
+
+    list("listed");
+    const met = listed("as listed");
+    expect(met.status, met.stdout + met.stderr).toBe(0);
+    expect(met.stdout).toContain("Known failures met in a.test.ts: 1");
+    for (const [kind, problem, ...args] of [
+      ["other type", "failed with another error than listed: a.test.ts > listed"],
+      ["passes", "passed, so take it off"],
+      ["hook", "failed outside its tests: a.test.ts"],
+      ["killed", "gave no result: a.test.ts > listed"],
+      ["as listed", 'Vitest ended it as "interrupted"', "--bail=1"],
+    ] as const) {
+      const result = listed(kind, ...args);
+      expect(result.status, kind).toBe(1);
+      expect(result.stdout + result.stderr).toContain(problem);
+    }
+    const files = ["node_modules/b.test.ts", "a.test.ts"];
+    const leftOut = run("", "picked-files-reporter", ...files, "-t", "^$");
+    expect(leftOut.status).toBe(1);
+    expect(leftOut.stderr).toContain("was stopped): node_modules/b.test.ts");
+    for (const [test, problem] of [
+      ["renamed", "listed, but 0 tests have this name: a.test.ts > renamed"],
+      ["twice", "listed, but 2 tests have this name: a.test.ts > twice"],
+    ] as const) {
+      list(test);
+      for (const reporter of ["picked-files-reporter", "known-failures-reporter"]) {
+        const result = run("as listed", reporter, "a.test.ts", "-t", `^${test}$`);
+        expect(result.status, reporter).toBe(1);
+        expect(result.stderr).toContain(problem);
+      }
+    }
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 it("fails React Compiler coverage when the -t filter ran no test", () => {
@@ -582,7 +656,7 @@ it("--format rebuilds the check plan after formatting so concurrent edits are ch
   expect(checkFmtCall?.args).toContain(added);
 });
 
-it("reports which input category changed when files mutate during a passing run", () => {
+it("fails and names the files that change during a passing run", () => {
   using project = launcherFixture();
   project.write(".gitignore", "node_modules/\nrecords/\ndist/\n");
   project.write(project.source, "export const value = 2;\n");
@@ -591,9 +665,18 @@ it("reports which input category changed when files mutate during a passing run"
     MUTATE_STEP: "exec",
     MUTATE_FILE: "dist/generated.d.ts",
   });
-  expect(mutated.status, mutated.stdout + mutated.stderr).toBe(0);
-  expect(mutated.stdout).toContain("pass not cached: declarations changed during the run");
+  expect(mutated.status, mutated.stdout + mutated.stderr).toBe(1);
+  expect(mutated.stdout).toContain("declarations (dist/generated.d.ts) changed during the run");
   expect(mutated.stdout).not.toContain("  cache: updated");
+
+  // The astro check step may create its own files, but not change ones that were there.
+  const astro = { MUTATE_STEP: "run", MUTATE_FILE: "apps/marketing/.astro/types.d.ts" };
+  const created = project.run("", ["--compact"], astro);
+  expect(created.status, created.stdout + created.stderr).toBe(0);
+  project.write(astro.MUTATE_FILE, "export {};\n");
+  const edited = project.run("", ["--compact"], astro);
+  expect(edited.status, edited.stdout + edited.stderr).toBe(1);
+  expect(edited.stdout).toContain("(apps/marketing/.astro/types.d.ts) changed during the run");
   expect(
     NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
   ).toBe(false);

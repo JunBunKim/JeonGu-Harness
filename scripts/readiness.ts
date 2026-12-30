@@ -27,7 +27,7 @@ const VERIFIED_PNPM = "pnpm@12.26.0";
 const STORE_NAME_LIMIT = 60;
 const RECEIPT = "node_modules/.jeongu-dependencies.json";
 const GROUPS = ["dependencies", "devDependencies", "optionalDependencies"];
-const INSTALL_FIELD = /^(?:name|version|bin|engines|.*ependenc.*)$/u;
+export const INSTALL_FIELD = /^(?:name|version|bin|engines|.*ependenc.*)$/u;
 // Compared even when pnpm-workspace.yaml lacks them, so removing one is noticed.
 const REMOVABLE_SETTINGS =
   "allowBuilds catalog minimumReleaseAgeExclude overrides packageExtensions patchedDependencies publicHoistPattern";
