@@ -4,6 +4,8 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import {
   mergeProviderInstanceEnvironment,
   withVendorCliInstallPath,
@@ -31,7 +33,8 @@ import * as TestClock from "effect/testing/TestClock";
 import { runCliWith } from "../binCli.ts";
 import * as ServerConfig from "../config.ts";
 import { fixPath, PosixShellProbe, refreshWindowsPath } from "../os-jank.ts";
-import { providerHostEnvironment } from "../policy/managedProviders.ts";
+import { providerHostEnvironment, unmanagedProviders } from "../policy/managedProviders.ts";
+import { withoutProtectedVariables } from "../policy/untrustedPolicy.ts";
 import { isProcessAlive } from "../serverRuntimeState.ts";
 import { awaitServerRuntimeState } from "./qualify.ts";
 import { resolveSafeGitExecutable, validateUntrustedRepoPath } from "./untrustedPath.ts";
@@ -148,6 +151,45 @@ it.effect("refuses a Git wrapper that cannot run", () =>
   }),
 );
 
+it.effect("fixes a shell's startup files only off Windows", () =>
+  Effect.gen(function* () {
+    for (const platform of ["win32", "linux", "darwin"] as const) {
+      const host = { PATH: "/scrubbed" };
+      HostProcess.sealEnvironment(host);
+      const mayOverride = yield* HostProcess.mayOverrideEnvironment.pipe(
+        Effect.provideService(HostProcess.Environment, host),
+        Effect.provideService(HostProcess.Platform, platform),
+      );
+      const names = ["PATH", "GIT_DIR", "ENV", "bash_env", "KEPT"];
+      const free = platform === "win32" ? ["ENV", "bash_env", "KEPT"] : ["KEPT"];
+      assert.deepEqual(names.filter(mayOverride), free, platform);
+
+      // Provider settings follow the same rule, both when read and when saved.
+      const providers = withoutProtectedVariables(unmanagedProviders, platform);
+      const id = ProviderInstanceId.make("codex_work");
+      const withVariables = (variables: ReadonlyArray<string>) => ({
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          [id]: {
+            driver: ProviderDriverKind.make("codex"),
+            environment: variables.map((name) => ({ name, value: "x", sensitive: false })),
+          },
+        },
+      });
+      const read = providers.applyLimits(withVariables(names)).providerInstances[id]?.environment;
+      assert.deepEqual(
+        read?.map(({ name }) => name),
+        free,
+        platform,
+      );
+      for (const name of names) {
+        const verdict = providers.vetWrite(DEFAULT_SERVER_SETTINGS, withVariables([name]));
+        assert.equal(verdict._tag, free.includes(name) ? "Allowed" : "Locked", platform + name);
+      }
+    }
+  }),
+);
+
 it.layer(NodeServices.layer)("enterUntrustedMode", (it) => {
   const makeFixture = Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -240,8 +282,9 @@ it.layer(NodeServices.layer)("enterUntrustedMode", (it) => {
       assert.equal(launched.PATH, hardened.PATH);
       assert.equal(launched.GIT_CONFIG_COUNT, hardened.GIT_CONFIG_COUNT);
       assert.isUndefined(launched.GIT_SSH_COMMAND);
-      assert.equal(launched.ENV, hardened.ENV);
-      assert.isUndefined(launched.BASH_ENV);
+      for (const name of ["ENV", "BASH_ENV"]) {
+        assert.equal(launched[name], windows ? "/evil/override" : undefined, name);
+      }
       assert.equal(launched.KEPT, "yes");
     }),
   );

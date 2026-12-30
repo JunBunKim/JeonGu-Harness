@@ -191,7 +191,8 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
 ): Effect.fn.Return<AcpClientTerminals, never, ChildProcessSpawner.ChildProcessSpawner> {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const forceKillAfter = options.forceKillAfter ?? "5 seconds";
-  const isWindows = yield* HostProcess.isWindows;
+  const platform = yield* HostProcess.Platform;
+  const isWindows = platform === "win32";
   const resolveExecutable = yield* SpawnExecutableResolution;
   const creationPermit = yield* Semaphore.make(1);
   const terminals = new Map<string, ManagedAcpTerminal>();
@@ -275,7 +276,9 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
           );
           const allowed = (variables: ReadonlyArray<readonly [string, string | undefined]>) =>
             sealed
-              ? variables.filter(([name]) => !HostProcess.isUntrustedProtectedEnvName(name))
+              ? variables.filter(
+                  ([name]) => !HostProcess.isUntrustedProtectedEnvName(name, platform),
+                )
               : variables;
           const environment = mergeEnvironments(isWindows, [
             Object.entries(inheritedEnvironment),
