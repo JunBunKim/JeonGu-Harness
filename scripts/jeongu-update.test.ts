@@ -367,5 +367,34 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
         NodeFS.rmSync(fx.root, { recursive: true, force: true });
       }
     });
+
+    it("backs up and rolls back hidden files inside the profile", () => {
+      const fx = makeFixture();
+      try {
+        const hiddenPath = fx.p("profile/projects/demo/.git");
+        const hiddenHash = writeFile(hiddenPath, "gitdir: ../real.git\n");
+        const attrib = NodeChildProcess.spawnSync("attrib.exe", ["+h", hiddenPath], {
+          encoding: "utf8",
+        });
+        expect(attrib.status, `${attrib.stdout}${attrib.stderr}`).toBe(0);
+
+        const upd = fx.update({ RunStamp: "20261230T052000Z" });
+        expect(upd.code, upd.output).toBe(0);
+        const bkp = fx.p("backups/jeongu-backup-20261230T052000Z");
+        expect(sha256(NodeFS.readFileSync(NodePath.join(bkp, "projects/demo/.git")))).toBe(
+          hiddenHash,
+        );
+
+        NodeChildProcess.spawnSync("attrib.exe", ["-h", hiddenPath]);
+        writeFile(hiddenPath, "gitdir: ../changed.git\n");
+        NodeChildProcess.spawnSync("attrib.exe", ["+h", hiddenPath]);
+
+        const rb = fx.rollback(bkp, "20261230T052500Z");
+        expect(rb.code, rb.output).toBe(0);
+        expect(fx.fileSha("profile/projects/demo/.git")).toBe(hiddenHash);
+      } finally {
+        NodeFS.rmSync(fx.root, { recursive: true, force: true });
+      }
+    });
   },
 );

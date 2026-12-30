@@ -77,8 +77,8 @@ function Write-JsonAtomic([string]$Path, [object]$Data) {
 }
 function Copy-Verified([string]$Src, [string]$Dst, [string]$ExpectedSha, [int64]$ExpectedBytes) {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Dst) | Out-Null
-    Copy-Item -LiteralPath $Src -Destination $Dst
-    if ((Get-Sha256Lower $Dst) -ine $ExpectedSha -or [int64](Get-Item -LiteralPath $Dst).Length -ne $ExpectedBytes) {
+    Copy-Item -LiteralPath $Src -Destination $Dst -Force
+    if ((Get-Sha256Lower $Dst) -ine $ExpectedSha -or [int64](Get-Item -LiteralPath $Dst -Force).Length -ne $ExpectedBytes) {
         Stop-Fail "Post-copy SHA-256/size verification failed: $Dst"
     }
 }
@@ -278,7 +278,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Rollback') {
         if (-not (Test-UnderPath $src $Rollback) -or -not (Test-UnderPath $dst $ProfileDir)) { Stop-Fail "Manifest path escapes root: $rel" }
         if (-not (Test-Path -LiteralPath $src -PathType Leaf) -or (Test-Reparse $src) -or (Test-Reparse $dst)) { Stop-Fail "Invalid or missing rollback path: $rel" }
         $sha = Get-Sha256Lower $src
-        if ([int64](Get-Item -LiteralPath $src).Length -ne [int64]$e.bytes -or $sha -ine [string]$e.sha256) { Stop-Fail "Backup file SHA-256 mismatch for $rel." }
+        if ([int64](Get-Item -LiteralPath $src -Force).Length -ne [int64]$e.bytes -or $sha -ine [string]$e.sha256) { Stop-Fail "Backup file SHA-256 mismatch for $rel." }
         $verified.Add([PSCustomObject]@{ Rel = $rel; Src = $src; Dst = $dst; Bytes = [int64]$e.bytes; Sha256 = $sha })
     }
     $toArchive = New-Object System.Collections.Generic.List[string]
@@ -300,8 +300,8 @@ if ($PSCmdlet.ParameterSetName -eq 'Rollback') {
         foreach ($rel in $toArchive) {
             $curPath = Join-Path $ProfileDir ($rel.Replace('/', '\')); $archPath = Join-Path $preBatch ($rel.Replace('/', '\'))
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $archPath) | Out-Null
-            $curItem = Get-Item -LiteralPath $curPath; $curSha = Get-Sha256Lower $curPath
-            Move-Item -LiteralPath $curPath -Destination $archPath
+            $curItem = Get-Item -LiteralPath $curPath -Force; $curSha = Get-Sha256Lower $curPath
+            Move-Item -LiteralPath $curPath -Destination $archPath -Force
             $archRecs.Add([ordered]@{ relativePath = $rel; bytes = [int64]$curItem.Length; sha256 = $curSha })
         }
         Write-JsonAtomic (Join-Path $preBatch 'MANIFEST.json') ([ordered]@{ schema = 'jeongu-update/pre-rollback-manifest@1'; createdUtc = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ'); files = $archRecs.ToArray() })
@@ -335,7 +335,7 @@ if ($isDryRun) {
 New-Item -ItemType Directory -Force -Path $BackupRoot | Out-Null; New-Item -ItemType Directory -Path $backupDir | Out-Null
 $manifestFiles = New-Object System.Collections.Generic.List[object]
 foreach ($f in $profileFiles) {
-    $srcItem = Get-Item -LiteralPath $f.FullPath; $srcSha = Get-Sha256Lower $f.FullPath
+    $srcItem = Get-Item -LiteralPath $f.FullPath -Force; $srcSha = Get-Sha256Lower $f.FullPath
     Copy-Verified $f.FullPath (Join-Path $backupDir ($f.RelativePath.Replace('/', '\'))) $srcSha ([int64]$srcItem.Length)
     $manifestFiles.Add([ordered]@{ relativePath = $f.RelativePath; bytes = [int64]$srcItem.Length; sha256 = $srcSha })
 }
