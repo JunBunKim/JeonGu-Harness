@@ -3,7 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { assert, it } from "@effect/vitest";
+import { assert, it, vi } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -50,6 +50,8 @@ const history: Readonly<Record<string, Commit>> = {
   buried: { ...file("buried"), lands: "REJECT" },
   unreadable: { ...file("unreadable"), lands: NONE },
   unreadableLater: { ...file("unreadable later"), lands: NONE },
+  unreadableAfterCode: { ...file("unreadable after code"), lands: NONE },
+  quotedLater: { ...file("quoted later"), lands: true },
   overlapping: { ...file("overlapping"), lands: "verdicts in no clear order" },
   clockWentBack: { ...file("clock"), lands: "verdicts in no clear order" },
   reversedFirst: { ...file("reversed first"), lands: "verdicts in no clear order" },
@@ -207,7 +209,11 @@ const make = Effect.gen(function* () {
   yield* review("main", "takenBack", ACCEPT, { ...REJECT, ...later });
   yield* review("main", "unreadable", ACCEPT);
   yield* review("main", "unreadable", { result: "VERDICT: REJECT.", ...later });
-  yield* review("main", "unreadableLater", ACCEPT, { result: "VERDICT: REJECT (both)", ...later });
+  yield* review("main", "unreadableLater", ACCEPT, { result: "__VERDICT: REJECT__", ...later });
+  const openCode = { result: "```\nlet x;\n\nVERDICT: REJECT", ...later };
+  yield* review("main", "unreadableAfterCode", ACCEPT, openCode);
+  const quote = "> VERDICT: ACCEPT\n\n```\nVERDICT: ACCEPT\n```\nThat still stands.";
+  yield* review("main", "quotedLater", ACCEPT, { result: quote, ...later });
   yield* review("main", "overlapping", { ...REJECT, at: [1, 3] });
   yield* review("main", "overlapping", { ...ACCEPT, at: [2, 4] });
   yield* review("main", "clockWentBack", { ...REJECT, at: [2, 1] });
@@ -299,3 +305,28 @@ it.layer(layer, { concurrent: true })("findLandingBlockers", (it) => {
     }),
   );
 });
+
+it.effect("fails when nothing tells which repository this is", () =>
+  Effect.gen(function* () {
+    const root = yield* Effect.acquireRelease(
+      Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "landing-"))),
+      (folder) => Effect.sync(() => NodeFS.rmSync(folder, { recursive: true, force: true })),
+    );
+    const repo = NodePath.join(root, "repo");
+    // Git makes this merge by itself, so only the refusal keeps it from landing.
+    const id = build(repo, {
+      root: { files: { a: "a" } },
+      main: { from: "root", files: { b: "b" } },
+      merge: { from: "main", merge: "root", files: {} },
+    });
+    const here: Place = [GONE, NodeFS.realpathSync.native(NodePath.join(repo, ".git"))];
+    yield* store({ ...REJECT, prompt: brief(id("main"), id("merge"), here) });
+    using _unreadable = vi.spyOn(NodeFS.realpathSync, "native").mockImplementation(() => {
+      throw new Error("unreadable");
+    });
+    const failure = yield* Effect.flip(
+      findLandingBlockers({ repo, mainSha: id("main"), tipSha: id("merge") }),
+    );
+    assert.strictEqual(failure._tag, "LandingRepositoryError");
+  }).pipe(Effect.scoped, Effect.provide([SqlitePersistence.layerMemory, NodeServices.layer])),
+);

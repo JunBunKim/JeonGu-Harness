@@ -13,7 +13,7 @@ import {
   isAncestorCommit,
   readServerReviewBrief,
 } from "../mcp/gitReviewBrief.ts";
-import { parseVerdict, type Verdict } from "../orchestration-v2/ProposalGate.ts";
+import { parseVerdict, stripCodeFences, type Verdict } from "../orchestration-v2/ProposalGate.ts";
 import { isSamePath } from "./reviewTransfer.ts";
 
 /** A landing that depends on more commits than this is refused. */
@@ -26,6 +26,15 @@ export class LandingGitError extends Schema.TaggedError<LandingGitError>()("Land
 }) {
   override get message(): string {
     return `Could not check what may land: \`git ${this.command}\` exited with ${this.exitCode}.`;
+  }
+}
+
+export class LandingRepositoryError extends Schema.TaggedError<LandingRepositoryError>()(
+  "LandingRepositoryError",
+  { repo: Schema.String },
+) {
+  override get message(): string {
+    return `Could not check what may land: nothing tells which repository ${this.repo} is.`;
   }
 }
 
@@ -51,6 +60,15 @@ interface Review {
   readonly stored: number;
   readonly startedAt: number;
   readonly endedAt: number;
+}
+
+/**
+ * Whether an answer gives a verdict of its own, readable or not. Quotes and code do not count, but a
+ * code block that is never closed would hide everything after it, so then the whole answer does.
+ */
+function givesVerdict(answer: string): boolean {
+  const own = stripCodeFences(`${answer}\n\0`);
+  return /^(?![ \t]*>)[^a-z\n]*VERDICT(?![a-z])/imu.test(own.endsWith("\0") ? own : answer);
 }
 
 /** What a commit starts from, which has to be able to land as well, or why it may not land. */
@@ -157,7 +175,8 @@ export const findLandingBlockers = Effect.fn("LandingCoverage.findBlockers")(fun
   const main = yield* resolve(input.mainSha);
   const tip = yield* resolve(input.tipSha);
 
-  const here = (yield* gitCommonDirOf(input.repo)) ?? "";
+  const here = yield* gitCommonDirOf(input.repo);
+  if (here === null) return yield* new LandingRepositoryError({ repo: input.repo });
   const exists = (file: string) => fs.exists(file).pipe(Effect.orElseSucceed(() => false));
 
   /** The verdicts that count on a version, or undefined when nobody was asked to review it here. */
@@ -175,7 +194,7 @@ export const findLandingBlockers = Effect.fn("LandingCoverage.findBlockers")(fun
       if (!isHere && repository !== null && (yield* exists(repository))) continue;
       reviews ??= [];
       const given = parseVerdict(row.answer);
-      const isSilent = given === null && !/^\W*VERDICT\b/imu.test(row.answer ?? "");
+      const isSilent = given === null && !givesVerdict(row.answer ?? "");
       // What was typed to a reviewer later, or a review cut short, can only take an acceptance back.
       if (row.isWhole === 0 && (given === "ACCEPT" || isSilent)) continue;
       if (given === "ACCEPT" && !isHere) continue;
