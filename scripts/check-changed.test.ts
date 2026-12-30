@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect } from "vite-plus/test";
 import { afterAll, assert, describe, it } from "@effect/vitest";
@@ -243,6 +244,7 @@ function launcherFixture() {
     `
     import fs from 'node:fs';
     import path from 'node:path';
+    import { spawnSync } from 'node:child_process';
     const args = process.argv.slice(2);
     fs.writeFileSync(path.join(process.env.RECORDS, process.pid + '.json'), JSON.stringify({ args, cwd: process.cwd() }));
     if (process.env.FORMAT_ADD_FILE && args[0] === 'fmt' && !args.includes('--check')) {
@@ -268,7 +270,10 @@ function launcherFixture() {
       console.error('fixture stderr: ' + args[0]);
     }
     if (process.env.COMPILER_TOTALS && args.includes('-t')) console.log(process.env.COMPILER_TOTALS);
-    if (process.env.FAIL_PATTERN && args.at(-1).startsWith(process.env.FAIL_PATTERN)) process.exit(1);
+    if (process.env.REAL_VITEST && args[0] === 'test') {
+      const bin = path.join(process.env.REAL_VITEST, 'bin/vp');
+      process.exit(spawnSync(process.execPath, [bin, ...args], { stdio: 'inherit' }).status ?? 1);
+    }
     process.exit(args[0] === process.env.FAIL_STEP ? 23 : 0);
   `,
   );
@@ -499,31 +504,81 @@ it("--compact omits passing step output, shows failing diagnostics, preserves ex
   expect(cached.stdout).toContain("  cache: hit");
 });
 
-it("runs listed tests apart from every other test, and passes neither run unless it succeeds", () => {
+it("runs listed tests apart from every other test, and passes only when both runs do", () => {
   using project = launcherFixture();
-  const [listed, unlisted] = ["packages/example/a.test.ts", "packages/example/b.test.ts"];
-  project.write(listed, "export {};\n");
-  project.write(unlisted, "export {};\n");
-  project.write(
-    "scripts/known-failures.windows.json",
-    JSON.stringify([{ file: listed, test: "links > (a|b)", error: ["Error: x"], why: "Windows" }]),
+  NodeFS.cpSync(
+    NodePath.join(import.meta.dirname, "lib"),
+    NodePath.join(project.root, "scripts/lib"),
+    { recursive: true, filter: (path) => !path.endsWith(".test.ts") },
   );
-  for (const pattern of ["^(?!", "^(?:"]) {
-    const failed = project.run("", ["--compact"], { FAIL_PATTERN: pattern });
-    expect(failed.status, failed.stdout + failed.stderr).toBe(1);
-    expect(failed.stdout).not.toContain("cache: updated");
+  const vitest = NodeFS.realpathSync(NodePath.join(import.meta.dirname, "node_modules/vite-plus"));
+  for (const name of ["index", "node"]) {
+    const real = NodeURL.pathToFileURL(NodePath.join(vitest, `dist/test/${name}.js`)).href;
+    project.write(`node_modules/vite-plus/${name}.js`, `export * from ${JSON.stringify(real)};`);
   }
-  const passed = project.run("", ["--compact"]);
-  expect(passed.status, passed.stdout + passed.stderr).toBe(0);
-
-  const tests = project.calls().filter(({ args }) => args[0] === "test");
-  expect(new Set(tests.map(({ args }) => args.slice(4).join(" ")))).toEqual(
-    new Set([
-      unlisted,
-      `${listed} -t ^(?!(?:links > \\(a\\|b\\))$)`,
-      `${listed} -t ^(?:links > \\(a\\|b\\))$`,
-    ]),
+  project.write(
+    "node_modules/vite-plus/package.json",
+    JSON.stringify({
+      type: "module",
+      exports: { "./bin": "./cli.js", "./test": "./index.js", "./test/node": "./node.js" },
+    }),
   );
+  const log = NodePath.join(project.root, "records/tests.log");
+  const testFile = (names: ReadonlyArray<string>, failing: ReadonlyArray<string> = []) =>
+    `import { appendFileSync } from "node:fs";
+     import { it } from "vite-plus/test";
+     const failing = ${JSON.stringify(failing)};
+     for (const name of ${JSON.stringify(names)}) it(name, () => {
+       appendFileSync(${JSON.stringify(log)}, process.ppid + " " + name + "\\n");
+       if (failing.includes(name)) throw new Error("refused");
+     });`;
+  const names = ["links", "links twice", "reads"];
+  project.write("packages/example/a.test.ts", testFile(names, ["links"]));
+  project.write("packages/example/b.test.ts", testFile(["links elsewhere"]));
+  const list = (message: string) =>
+    project.write(
+      "scripts/known-failures.windows.json",
+      JSON.stringify([
+        {
+          file: "packages/example/a.test.ts",
+          test: "links",
+          error: [
+            `Error: ${message}`,
+            "{",
+            "  constructor: 'Function<Error>',",
+            "  toString: 'Function<toString>'",
+            "}",
+            'at if (failing.includes(name)) throw new Error("refused");',
+          ],
+          why: "Windows",
+        },
+      ]),
+    );
+  const run = () => {
+    NodeFS.rmSync(log, { force: true });
+    const result = project.run("", ["--compact"], { REAL_VITEST: vitest });
+    const runs = Map.groupBy(
+      NodeFS.readFileSync(log, "utf8").trim().split("\n"),
+      (line) => line.split(" ", 1)[0],
+    );
+    return {
+      status: result.status,
+      output: result.stdout + result.stderr,
+      runs: [...runs.values()].map((lines) =>
+        lines.map((line) => line.slice(line.indexOf(" ") + 1)),
+      ),
+    };
+  };
+
+  list("refused");
+  const passed = run();
+  expect(passed.status, passed.output).toBe(0);
+  expect(passed.runs).toEqual([["links elsewhere"], ["links twice", "reads"], ["links"]]);
+  list("another error");
+  expect(run().status).toBe(1);
+  list("refused");
+  project.write("packages/example/a.test.ts", testFile(names, ["links", "reads"]));
+  expect(run().status).toBe(1);
 });
 
 it("turns a run of listed tests into a pass only when each fails with its listed error", () => {
@@ -584,8 +639,8 @@ it("turns a run of listed tests into a pass only when each fails with its listed
         "scripts/known-failures.windows.json",
         JSON.stringify([{ file: "a.test.ts", test, why: "Windows", error }]),
       );
-    const listed = (kind: string) =>
-      run(kind, "known-failures-reporter", "a.test.ts", "-t", "^(?:listed)$");
+    const listed = (kind: string, ...args: ReadonlyArray<string>) =>
+      run(kind, "known-failures-reporter", "a.test.ts", "-t", "^(?:listed)$", ...args);
 
     list("listed");
     const met = listed("as listed");
@@ -601,6 +656,9 @@ it("turns a run of listed tests into a pass only when each fails with its listed
       expect(result.status, kind).toBe(1);
       expect(result.stdout + result.stderr).toContain(problem);
     }
+    const interrupted = listed("as listed", "--bail=1");
+    expect(interrupted.status).toBe(1);
+    expect(interrupted.stderr).toContain('Vitest ended it as "interrupted"');
     const leftOut = run(
       "",
       "picked-files-reporter",

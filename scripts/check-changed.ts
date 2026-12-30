@@ -87,11 +87,13 @@ export type Outcome = "pass" | "FAIL" | "TIMEOUT";
 
 // Matches ANSI CSI sequences so diagnostic detection works when FORCE_COLOR=1.
 const ANSI_ESCAPE = /\u001b\[[0-9;]*m/g;
-const PRIMARY_DIAGNOSTIC_LINE = /(?:^|\s)(?:FAIL\b|×\s|✕\s|✗\s|error\s+TS\d+:)/;
+const PRIMARY_DIAGNOSTIC_LINE = /(?:^|\s)(?:FAIL\b|[×✕✗✖]\s|error\s+TS\d+:)/;
 const FALLBACK_DIAGNOSTIC_LINE =
   /(?:^|\s)(?:Error:|AssertionError|SyntaxError|TypeError|ReferenceError|ERR_[A-Z0-9_]+|error:)/;
-// The lines where Vitest names a failed test or file, an unhandled error's file, or a crashed one.
-const NAMED_FAILURE_LINE = /^\s*FAIL\b|error originated in|while running test file/;
+// The lines where Vitest or `node --test` names a failed test or file, an unhandled error's file, or
+// a crashed one.
+const NAMED_FAILURE_LINE =
+  /^\s*(?:FAIL\b|✖\s)|^test at |error originated in|while running test file/;
 
 export const compactStepOutput = (output: string, maxLines = 40): string => {
   const raw = output.trimEnd().split(/\r?\n/);

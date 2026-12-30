@@ -4,7 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import * as Effect from "effect/Effect";
-import type { Reporter, SerializedError, TestModule } from "vite-plus/test/node";
+import type { Reporter, SerializedError, TestModule, TestRunEndReason } from "vite-plus/test/node";
 
 import { testReportHeader } from "./cached-tests.ts";
 import { isListedError, KNOWN_FAILURES_PATH, readKnownFailures } from "./known-failures.ts";
@@ -83,6 +83,7 @@ export default class KnownFailuresReporter implements Reporter {
   async onTestRunEnd(
     modules: ReadonlyArray<TestModule>,
     unhandled: ReadonlyArray<SerializedError>,
+    reason: TestRunEndReason,
   ) {
     const list = await Effect.runPromise(
       readKnownFailures(NodeFS.readFileSync(NodePath.join(root, KNOWN_FAILURES_PATH), "utf8")),
@@ -121,6 +122,9 @@ export default class KnownFailuresReporter implements Reporter {
       }
       console.log(`Known failures met in ${file}: ${met}`);
     }
+    // Known failures make a finished run "failed". One whose tests all skipped themselves is "passed".
+    if (reason !== (met > 0 ? "failed" : "passed"))
+      problems.push([`the run did not finish, Vitest ended it as "${reason}"`]);
     if (problems.length === 0 && modules.length > 0) {
       process.exitCode = undefined;
       return;
