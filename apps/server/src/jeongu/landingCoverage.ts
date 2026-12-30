@@ -7,7 +7,13 @@ import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { execGitRo, isAncestorCommit, readServerReviewBrief } from "../mcp/gitReviewBrief.ts";
+import { taskPrompt } from "../mcp/delegatedTaskModes.ts";
+import {
+  execGitRo,
+  gitCommonDirOf,
+  isAncestorCommit,
+  readServerReviewBrief,
+} from "../mcp/gitReviewBrief.ts";
 import { parseVerdict, type Verdict } from "../orchestration-v2/ProposalGate.ts";
 import { isSamePath } from "./reviewTransfer.ts";
 
@@ -97,46 +103,54 @@ function decide(
   return visit(tip);
 }
 
+/**
+ * The tasks that started a thread, by a call of the server's own tool. Only that tool writes a review
+ * brief. What a client starts is stamped as the user's, and later tasks hold what someone typed.
+ * CROSS JOIN fixes the order: left to choose, SQLite reads the brief behind every stored task.
+ */
+const STARTED_TASKS = `orchestration_v2_projection_subagents AS first
+    CROSS JOIN orchestration_v2_projection_threads AS child ON child.thread_id = first.child_thread_id
+      AND json_extract(child.payload_json, '$.forkedFrom.nodeId') = first.subagent_id
+      AND first.origin = 'app_owned' AND json_extract(first.payload_json, '$.createdBy') = 'agent'`;
+
 /** Every answer given on one version. There is no limit, because a missed refusal would let it land. */
 const readAnswers = Effect.fn("LandingCoverage.readAnswers")(function* (version: string) {
   const sql = yield* SqlClient.SqlClient;
-  // The task that started a thread holds the server's brief. Later ones hold what someone typed.
-  // CROSS JOIN fixes the order: left to choose, SQLite reads the brief behind every stored task.
   return yield* sql<{
     readonly brief: string;
-    readonly projectId: string;
     readonly answer: string | null;
     readonly isWhole: 0 | 1;
     readonly startedAt: string;
     readonly endedAt: string;
   }>`
-    SELECT json_extract(first.payload_json, '$.prompt') AS brief, child.project_id AS projectId,
+    SELECT json_extract(first.payload_json, '$.prompt') AS brief,
       json_extract(task.payload_json, '$.result') AS answer,
       task.subagent_id = first.subagent_id AND task.status = 'completed'
         AND child.deleted_at IS NULL
         AND COALESCE(json_extract(task.payload_json, '$.outstandingWork.state'), 'completed')
           = 'completed' AS isWhole,
       COALESCE(task.started_at, '') AS startedAt, COALESCE(task.completed_at, '9') AS endedAt
-    FROM orchestration_v2_projection_subagents AS first
-    CROSS JOIN orchestration_v2_projection_threads AS child ON child.thread_id = first.child_thread_id
-      AND json_extract(child.payload_json, '$.forkedFrom.nodeId') = first.subagent_id
+    FROM ${sql.literal(STARTED_TASKS)}
     CROSS JOIN orchestration_v2_projection_subagents AS task
       ON task.child_thread_id = child.thread_id AND task.origin = 'app_owned'
-    WHERE first.origin = 'app_owned'
-      AND instr(json_extract(first.payload_json, '$.prompt'), ${`HEAD_SHA: ${version}`}) > 0
+    WHERE instr(json_extract(first.payload_json, '$.prompt'), ${`HEAD_SHA: ${version}`}) > 0
   `;
 }, NodeSqliteClient.readOnly);
+
+/** Where the server's header begins: at the start, or after the role that opens a review task. */
+const HEADER_STARTS = [1, taskPrompt({ role: "review", task: "" }).length + 1];
 
 /** The newest reviewed changes, as `head base`. They only suggest what a copy was copied from. */
 const readReviewedChanges = Effect.fn("LandingCoverage.readReviewedChanges")(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const prompt = sql`json_extract(first.payload_json, '$.prompt')`;
+  // A review of a proposal has no WORKTREE line, so only Git reviews count towards the limit.
   const rows = yield* sql<{ readonly brief: string }>`
-    SELECT json_extract(first.payload_json, '$.prompt') AS brief
-    FROM orchestration_v2_projection_subagents AS first
-    JOIN orchestration_v2_projection_threads AS child ON child.thread_id = first.child_thread_id
-      AND json_extract(child.payload_json, '$.forkedFrom.nodeId') = first.subagent_id
-    WHERE first.origin = 'app_owned'
-      AND instr(json_extract(first.payload_json, '$.prompt'), 'HEAD_SHA: ') > 0
+    SELECT ${prompt} AS brief
+    FROM ${sql.literal(STARTED_TASKS)}
+    WHERE instr(${prompt}, char(10) || 'WORKTREE: ') > 0
+      AND instr(${prompt}, 'BRIEF_SOURCE: server-assembled' || char(10))
+        IN (${HEADER_STARTS[0]}, ${HEADER_STARTS[1]})
     ORDER BY first.started_at DESC LIMIT ${MAX_REVIEWED_CHANGES}
   `;
   return rows.flatMap(({ brief }) => {
@@ -146,40 +160,23 @@ const readReviewedChanges = Effect.fn("LandingCoverage.readReviewedChanges")(fun
 }, NodeSqliteClient.readOnly);
 
 /**
- * When the last review ended whose record is gone, by the folder of its project. Deleting the thread
- * that asked for a review takes the brief and the answer with it, and leaves only the times.
+ * When the last review ended whose record is gone, or nothing. Deleting the thread that asked for a
+ * review takes the brief and the answer with it. What is left does not say which repository it was
+ * in, so it counts for every one.
  */
-const readDeletedReviews = Effect.fn("LandingCoverage.readDeletedReviews")(function* () {
+const readDeletedUntil = Effect.fn("LandingCoverage.readDeletedUntil")(function* () {
   const sql = yield* SqlClient.SqlClient;
-  return yield* sql<{ readonly projectRoot: string | null; readonly endedAt: string }>`
-    SELECT project.workspace_root AS projectRoot, MAX(COALESCE(
+  const rows = yield* sql<{ readonly endedAt: string | null }>`
+    SELECT MAX(COALESCE(
       (SELECT MAX(turn.completed_at) FROM orchestration_v2_projection_provider_turns AS turn
         WHERE turn.thread_id = child.thread_id), child.deleted_at)) AS endedAt
     FROM orchestration_v2_projection_threads AS child
-    LEFT JOIN projection_projects AS project ON project.project_id = child.project_id
     WHERE child.deleted_at IS NOT NULL AND child.thread_id LIKE 'thread:delegated-task:%'
       AND COALESCE(json_extract(child.payload_json, '$.lineage.delegatedRole'), 'review') = 'review'
       AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_subagents AS task
         WHERE task.child_thread_id = child.thread_id)
-    GROUP BY child.project_id
   `;
-}, NodeSqliteClient.readOnly);
-
-/** The folder of the project, if JeonGu gave one of its threads `checkout` to work in. */
-const projectFolderOf = Effect.fn("LandingCoverage.projectFolderOf")(function* (
-  projectId: string,
-  checkout: string,
-) {
-  const sql = yield* SqlClient.SqlClient;
-  // Matches orchestration_v2_projection_threads_worktree_path_key_idx.
-  const rows = yield* sql<{ readonly folder: string }>`
-    SELECT project.workspace_root AS folder FROM orchestration_v2_projection_threads AS thread
-    JOIN projection_projects AS project ON project.project_id = thread.project_id
-    WHERE thread.project_id = ${projectId} AND CASE WHEN json_valid(payload_json)
-        THEN lower(rtrim(replace(trim(json_extract(payload_json, '$.worktreePath')), '\\', '/'), '/'))
-      END = lower(rtrim(replace(trim(${checkout}), '\\', '/'), '/')) LIMIT 1
-  `;
-  return rows[0]?.folder ?? null;
+  return rows[0]?.endedAt ?? "";
 }, NodeSqliteClient.readOnly);
 
 const git = Effect.fn("LandingCoverage.git")(function* (
@@ -204,15 +201,6 @@ const borrowObjects = Effect.fn("LandingCoverage.borrowObjects")(function* (repo
   yield* git(folder, ["init", "--quiet", "--template=", `--object-format=${format}`]);
   yield* fs.writeFileString(`${folder}/.git/objects/info/alternates`, `${objects}\n`);
   return folder;
-});
-
-/** The folder that all work copies of a repository share, or nothing when Git cannot tell. */
-const sharedFolderOf = Effect.fn("LandingCoverage.sharedFolderOf")(function* (folder: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
-  const { code, stdout } = yield* execGitRo(folder, args);
-  if (code !== 0) return undefined;
-  return yield* fs.realPath(stdout.trimEnd()).pipe(Effect.orElseSucceed(() => undefined));
 });
 
 /** Whether Git ends up with exactly this tree, which names every byte, path and mode in it. */
@@ -264,21 +252,9 @@ export const findLandingBlockers = Effect.fn("LandingCoverage.findBlockers")(fun
   const main = yield* resolve(input.mainSha);
   const tip = yield* resolve(input.tipSha);
 
-  const here = yield* sharedFolderOf(input.repo);
-  const placed = new Map<string, boolean | undefined>();
-  /** Undefined when nothing tells. That is never enough for an acceptance, but a refusal counts. */
-  const isHere = Effect.fn("LandingCoverage.isHere")(function* (workspace: string | null) {
-    if (workspace === null || here === undefined) return undefined;
-    if (!placed.has(workspace)) {
-      const shared = yield* sharedFolderOf(workspace);
-      placed.set(workspace, shared === undefined ? undefined : isSamePath(shared, here));
-    }
-    return placed.get(workspace);
-  });
-
-  let deletedUntil = "";
-  for (const { projectRoot, endedAt } of yield* readDeletedReviews())
-    if (endedAt > deletedUntil && (yield* isHere(projectRoot)) !== false) deletedUntil = endedAt;
+  const here = (yield* gitCommonDirOf(input.repo)) ?? "";
+  const deletedUntil = yield* readDeletedUntil();
+  const exists = (file: string) => fs.exists(file).pipe(Effect.orElseSucceed(() => false));
 
   const readReviews = Effect.fn("LandingCoverage.readReviews")(function* (version: string) {
     const reviews: Array<Review> = [];
@@ -289,15 +265,14 @@ export const findLandingBlockers = Effect.fn("LandingCoverage.findBlockers")(fun
       const given = parseVerdict(row.answer);
       // What was typed to a reviewer later, or a review cut short, can only take an acceptance back.
       if (row.isWhole === 0 && (given === null || given === "ACCEPT")) continue;
-      // A work copy that is gone was one of its project's repository, if JeonGu recorded it as such.
-      const isThere = yield* fs
-        .exists(`${brief.checkout}/.git`)
-        .pipe(Effect.orElseSucceed(() => true));
-      const isReviewedHere = yield* isHere(
-        isThere ? brief.checkout : yield* projectFolderOf(row.projectId, brief.checkout),
-      );
-      if (isReviewedHere === false || (given === "ACCEPT" && isReviewedHere === undefined))
-        continue;
+      // The server names the repository. An older brief does not, so Git has to say while it can.
+      const repository =
+        brief.gitCommonDir ??
+        ((yield* exists(`${brief.checkout}/.git`)) ? yield* gitCommonDirOf(brief.checkout) : null);
+      const isReviewedHere = repository !== null && isSamePath(repository, here);
+      if (given === "ACCEPT" && !isReviewedHere) continue;
+      // A refusal counts unless it is known to be of another repository, which then still exists.
+      if (!isReviewedHere && repository !== null && (yield* exists(repository))) continue;
       const isDoubtful = given === "ACCEPT" && startedAt <= deletedUntil;
       const verdict = isDoubtful ? "a deleted review" : (given ?? "no accepted review");
       reviews.push({ base: brief.baseSha, verdict, startedAt, endedAt });

@@ -31,7 +31,7 @@ const change = { "a.txt": lines("New York", "end"), "one.bin": "\0one", "two.bin
 const onMain = { ...change, "a.txt": lines("New York", "new end") };
 const file = (name: string) => ({ from: "main", files: { [`${name}.txt`]: name } });
 const NONE = "no accepted review";
-/** Later messages that name the header fields. However many there are, no answer may change. */
+/** Ordinary tasks that name the header fields. However many there are, no answer may change. */
 const OTHER_RECORDS = 50_001;
 const steps = Array.from({ length: 200 }, (_, index) => `step${index}`);
 
@@ -129,44 +129,53 @@ interface Task {
   readonly at: readonly [start: number, end: number | null];
   readonly status?: string;
   readonly origin?: string;
+  readonly createdBy?: "user";
   readonly openWork?: string;
   readonly deleted?: true;
 }
-const RECORDED = "C:/recorded and gone";
-const brief = (base: string, head: string, checkout: string) =>
-  `BRIEF_SOURCE: server-assembled\nWORKTREE: ${checkout}\nBASE_SHA: ${base}\nHEAD_SHA: ${head}\nFINISH_LINE_PATH: C:/f.md\n\nReview it.`;
+/** Where a review was done: its work copy, and the repository, which an older brief does not name. */
+type Place = readonly [checkout: string, repository?: string];
+const GONE = "C:/gone";
+const brief = (base: string, head: string, [checkout, repository]: Place) =>
+  [
+    ...(repository === undefined ? [] : ["Act as the review sub-agent for this task.", ""]),
+    "BRIEF_SOURCE: server-assembled",
+    `WORKTREE: ${checkout}`,
+    ...(repository === undefined ? [] : [`GIT_COMMON_DIR: ${repository}`]),
+    `BASE_SHA: ${base}`,
+    `HEAD_SHA: ${head}`,
+    "FINISH_LINE_PATH: C:/f.md",
+    "",
+    "Review it.",
+  ].join("\n");
 const minute = (at: number | null) => (at === null ? null : `2026-12-28T10:0${at}:00.000Z`);
 
-const storeThread = Effect.fnUntraced(function* (
-  id: string,
-  project: string,
-  worktreePath: string | null,
-  deletedAt: string | null,
-) {
+const storeThread = Effect.fnUntraced(function* (id: string, deletedAt: string | null) {
   const sql = yield* SqlClient.SqlClient;
   const forkedFrom = { type: "node", nodeId: `${id}:0` };
   yield* sql`INSERT INTO orchestration_v2_projection_threads
     (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at,
       updated_at, deleted_at, payload_json)
-    VALUES (${id}, ${project}, '', '', '', '', ${minute(0)}, '', ${deletedAt},
-      ${JSON.stringify({ worktreePath, forkedFrom, lineage: { delegatedRole: "review" } })})`;
+    VALUES (${id}, '', '', '', '', '', '', '', ${deletedAt},
+      ${JSON.stringify({ forkedFrom, lineage: { delegatedRole: "review" } })})`;
 });
 
 let children = 0;
 /** Stores a child thread with its tasks: the one that started it, then what it was sent later. */
-const store = Effect.fnUntraced(function* (project: string, ...tasks: ReadonlyArray<Task>) {
+const store = Effect.fnUntraced(function* (...tasks: ReadonlyArray<Task>) {
   const sql = yield* SqlClient.SqlClient;
   const child = `thread:delegated-task:${children++}`;
-  yield* storeThread(child, project, null, tasks[0]!.deleted ? minute(9) : null);
-  for (const [index, { prompt, result, at, status, origin, openWork }] of tasks.entries()) {
-    const payload = JSON.stringify({ prompt, result, outstandingWork: { state: openWork } });
+  yield* storeThread(child, tasks[0]!.deleted ? minute(9) : null);
+  for (const [index, task] of tasks.entries()) {
+    const { prompt, result, at, status, origin, openWork, createdBy = "agent" } = task;
+    const outstandingWork = { state: openWork };
+    const payload = JSON.stringify({ prompt, result, createdBy, outstandingWork });
     yield* sql`INSERT INTO orchestration_v2_projection_subagents
       (subagent_id, thread_id, parent_node_id, provider, child_thread_id, origin, status,
         started_at, completed_at, updated_at, payload_json)
       VALUES (${`${child}:${index}`}, '', '', '', ${child}, ${origin ?? "app_owned"},
         ${status ?? "completed"}, ${minute(at[0])}, ${minute(at[1])}, '', ${payload})`;
   }
-  return child;
 });
 
 interface Repository {
@@ -195,17 +204,8 @@ const make = Effect.gen(function* () {
   assert.strictEqual(build(twin, history)("elsewhere"), id("elsewhere"));
 
   const sql = yield* SqlClient.SqlClient;
-  for (const [project, folder] of [
-    ["here", repo],
-    ["there", twin],
-  ] as const) {
-    yield* sql`INSERT INTO projection_projects
-      (project_id, title, workspace_root, scripts_json, created_at, updated_at)
-      VALUES (${project}, '', ${folder}, '[]', '', '')`;
-    yield* storeThread(`worker ${project}`, project, `${RECORDED} ${project}`, null);
-  }
   // A finished review whose record went with the thread that asked for it.
-  yield* storeThread("thread:delegated-task:deleted", "here", null, minute(9));
+  yield* storeThread("thread:delegated-task:deleted", minute(9));
   yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
     (provider_turn_id, thread_id, provider_thread_id, node_id, ordinal, status, completed_at,
       payload_json)
@@ -214,21 +214,22 @@ const make = Effect.gen(function* () {
   const REJECT = { result: "No.\n\nVERDICT: REJECT", at: [1, 2] } as const;
   const later = { at: [4, 5] } as const;
   const reviewIn =
-    (project: string, checkout: string) =>
+    (place: Place) =>
     (from: string, to: string, first: Omit<Task, "prompt">, next?: typeof first) =>
       store(
-        project,
-        { ...first, prompt: brief(id(from), id(to), checkout) },
+        { ...first, prompt: brief(id(from), id(to), place) },
         ...(next === undefined ? [] : [{ ...next, prompt: "Look again." }]),
       );
-  const review = reviewIn("here", `${RECORDED} here`);
+  const gitFolder = (folder: string) => NodeFS.realpathSync.native(NodePath.join(folder, ".git"));
+  const here: Place = [GONE, gitFolder(repo)];
+  const review = reviewIn(here);
   yield* review("root", "accepted", REJECT);
-  yield* reviewIn("here", linked)("root", "accepted", { ...ACCEPT, ...later });
+  yield* reviewIn([linked])("root", "accepted", { ...ACCEPT, ...later });
   yield* review("root", "stacked", REJECT);
   yield* review("accepted", "stacked", { ...ACCEPT, ...later });
-  yield* reviewIn("there", twin)("accepted", "stacked", { ...REJECT, at: [6, 7] });
+  yield* reviewIn([GONE, gitFolder(twin)])("accepted", "stacked", { ...REJECT, at: [6, 7] });
   yield* review("root", "early", REJECT);
-  yield* review("root", "late", { ...ACCEPT, ...later });
+  yield* reviewIn([linked])("root", "late", { ...ACCEPT, ...later });
   yield* review("otherEarly", "onlyLate", ACCEPT);
   yield* review("main", "rejectedMerge", REJECT);
   const asked = { ...REJECT, result: "VERDICT: ACCEPT WITH CHANGES" };
@@ -247,35 +248,45 @@ const make = Effect.gen(function* () {
   yield* review("main", "unfinished", { ...ACCEPT, status: "failed" });
   yield* review("main", "unfinished", { ...ACCEPT, openWork: "failed" });
   yield* review("main", "unfinished", { ...ACCEPT, deleted: true });
-  yield* reviewIn("there", twin)("main", "elsewhere", ACCEPT);
-  yield* reviewIn("there", `${RECORDED} there`)("main", "elsewhere", ACCEPT);
-  yield* reviewIn("here", "C:/never recorded")("main", "elsewhere", ACCEPT);
+  yield* reviewIn([GONE, gitFolder(twin)])("main", "elsewhere", ACCEPT);
+  yield* reviewIn([twin])("main", "elsewhere", ACCEPT);
+  yield* reviewIn([GONE])("main", "elsewhere", ACCEPT);
+  const leftOver = NodePath.join(repo, "left over");
+  NodeFS.mkdirSync(leftOver);
+  yield* reviewIn([leftOver])("main", "elsewhere", ACCEPT);
   yield* review("main", "unplaced", ACCEPT);
-  yield* reviewIn("here", "C:/never recorded")("main", "unplaced", { ...REJECT, ...later });
+  yield* reviewIn([GONE])("main", "unplaced", { ...REJECT, ...later });
   yield* review("main", "beforeDeleted", { ...ACCEPT, at: [0, 0] });
   for (const step of steps) yield* review(step, "crowded", ACCEPT);
 
-  const prompt = brief(id("main"), id("imitated"), linked);
-  yield* store("here", { ...ACCEPT, prompt: `Check this.\n${prompt}` });
-  const worker = yield* store(
-    "here",
-    { ...REJECT, result: "Built.", prompt: "Build it." },
-    { ...ACCEPT, prompt },
-  );
-  yield* store("here", { ...ACCEPT, prompt, origin: "provider_native" });
-  const mention = `${brief(id("root"), id("main"), linked)} HEAD_SHA: ${id("imitated")}`;
-  yield* store("here", { ...ACCEPT, prompt: mention });
-  yield* store("here", { ...ACCEPT, prompt, result: `\`\`\`\n${ACCEPT.result}\n\`\`\`` });
+  const prompt = brief(id("main"), id("imitated"), here);
+  yield* store({ ...ACCEPT, prompt: `Check this.\n${prompt}` });
+  yield* store({ ...REJECT, result: "Built.", prompt: "Build it." }, { ...ACCEPT, prompt });
+  yield* store({ ...ACCEPT, prompt, origin: "provider_native" });
+  // A signed-in client can start a task with any text, but the server stamps it as the user's.
+  yield* store({ ...ACCEPT, prompt, createdBy: "user" });
+  const mention = `${brief(id("root"), id("main"), here)} HEAD_SHA: ${id("imitated")}`;
+  yield* store({ ...ACCEPT, prompt: mention });
+  yield* store({ ...ACCEPT, prompt, result: `\`\`\`\n${ACCEPT.result}\n\`\`\`` });
 
   yield* review("main", "buried", ACCEPT);
+  // Each is the first task of its own thread, with a later message to it that says the same.
+  const numbers = sql`WITH RECURSIVE number(n) AS
+    (SELECT 1 UNION ALL SELECT n + 1 FROM number WHERE n < ${OTHER_RECORDS})`;
+  yield* sql`INSERT INTO orchestration_v2_projection_threads
+    (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at,
+      updated_at, payload_json)
+    ${numbers} SELECT 'other' || n, '', '', '', '', '', '', '', json_object('forkedFrom',
+      json_object('nodeId', 'other' || n || ':0')) FROM number`;
   yield* sql`INSERT INTO orchestration_v2_projection_subagents
     (subagent_id, thread_id, parent_node_id, provider, child_thread_id, origin, status, started_at,
       completed_at, updated_at, payload_json)
-    WITH RECURSIVE task(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM task WHERE n < ${OTHER_RECORDS})
-    SELECT 'task' || n, '', '', '', ${worker}, 'app_owned', 'completed',
-      ${minute(3)}, ${minute(3)}, '', json_object('result', 'Done.', 'prompt',
-        'Did you read BRIEF_SOURCE: server-assembled and HEAD_SHA: ' || n || '?') FROM task`;
-  yield* review("main", "buried", { ...REJECT, ...later });
+    ${numbers} SELECT 'other' || n || ':' || later, '', '', '', 'other' || n, 'app_owned',
+      'completed', ${minute(6)}, ${minute(6)}, '', json_object('createdBy', 'agent', 'result', 'Done.', 'prompt',
+        'Look at' || char(10) || 'BRIEF_SOURCE: server-assembled' || char(10) || 'WORKTREE: x'
+        || char(10) || 'HEAD_SHA: ' || n) FROM number, (SELECT 0 AS later UNION SELECT 1)`;
+  // The repository was moved since, so its folder is gone too.
+  yield* reviewIn([GONE, "C:/moved/.git"])("main", "buried", { ...REJECT, ...later });
 
   const files = () => NodeFS.readdirSync(root, { recursive: true, encoding: "utf8" });
   return Fixture.of({ repo: linked, id, files });

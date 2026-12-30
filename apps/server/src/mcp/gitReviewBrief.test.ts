@@ -4,7 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, it, vi } from "@effect/vitest";
 import {
   EnvironmentId,
   EventId,
@@ -251,6 +251,33 @@ describe("assembleGitReviewBrief", () => {
           assert.strictEqual(reviewed?.headSha, fx.headSha);
           assert.strictEqual(reviewed?.anchorPath, finishLineReal);
           assert.strictEqual(reviewed?.round, 1);
+          const gitFolder = NodeFS.realpathSync.native(NodePath.join(fx.repoDir, ".git"));
+          assert.strictEqual(reviewed?.gitCommonDir, gitFolder);
+          const older = r1.replace(`\nGIT_COMMON_DIR: ${gitFolder}\n`, "\n");
+          assert.deepStrictEqual(readServerReviewBrief(older), {
+            ...reviewed!,
+            gitCommonDir: undefined,
+          });
+          const resolved = yield* resolveGitReview(input, [fx.root]);
+          const anchorPath = `${resolved.anchorPath}\nGIT_COMMON_DIR: /another/.git`;
+          const injected = assembleResolvedBrief({ ...resolved, anchorPath }).pipe(withEnv({}));
+          assert.include((yield* Effect.flip(injected)).message, "line break");
+
+          // A server started from a Git hook inherits that hook's repository.
+          const hook = makeFixtureRepo();
+          const hookGit = NodePath.join(hook.repoDir, ".git");
+          vi.stubEnv("GIT_DIR", hookGit);
+          vi.stubEnv("GIT_OBJECT_DIRECTORY", NodePath.join(hookGit, "objects"));
+          const inHook = yield* assembleGitReviewBrief(input, [fx.root]).pipe(
+            withEnv({}),
+            Effect.ensuring(
+              Effect.sync(() => {
+                vi.unstubAllEnvs();
+                hook.cleanup();
+              }),
+            ),
+          );
+          assert.strictEqual(inHook, r1);
           const step1 = r1.split("\n").find((line) => line.startsWith("Step 1.")) ?? "";
           const hardenedPrefix =
             "`git --no-pager --no-optional-locks -c core.fsmonitor=false -c core.hooksPath= -c diff.external= -C ";
@@ -288,6 +315,7 @@ describe("assembleGitReviewBrief", () => {
           const reviewedR2 = readServerReviewBrief(r2);
           assert.strictEqual(reviewedR2?.anchorPath, pickupReal);
           assert.strictEqual(reviewedR2?.round, 2);
+          assert.strictEqual(reviewedR2?.gitCommonDir, gitFolder);
 
           const fromOption = yield* assembleGitReviewBrief(input, [fx.root], {
             guardScriptPath: "/opt/option guard.py",
