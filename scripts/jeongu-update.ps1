@@ -64,6 +64,14 @@ function Test-UnderPath([string]$Candidate, [string]$Ancestor) {
     ($c -eq $a) -or $c.StartsWith("$a\")
 }
 function Test-Reparse([string]$Path) { (Test-Path -LiteralPath $Path) -and (([int][IO.File]::GetAttributes($Path) -band 0x400) -ne 0) }
+function Test-ReparseInPath([string]$Root, [string]$Target) {
+    $cur = Get-NormPath $Target
+    while ($cur -and (Test-UnderPath $cur $Root)) {
+        if (Test-Reparse $cur) { return $true }
+        $cur = [IO.Path]::GetDirectoryName($cur)
+    }
+    return $false
+}
 function Get-Sha256Lower([string]$Path) {
     $sha = [Security.Cryptography.SHA256]::Create(); $stream = [IO.File]::OpenRead($Path)
     try { ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant() }
@@ -278,7 +286,8 @@ if ($PSCmdlet.ParameterSetName -eq 'Rollback') {
         # Windows also resolves './projects' and 'projects.' to the live projects folder, so compare the resolved path too.
         if (($rel -match '^projects(?:[\\/]|$)') -or (Test-UnderPath $dst (Join-Path $ProfileDir 'projects'))) { $skippedProjects++; continue }
         if (-not (Test-UnderPath $src $Rollback) -or -not (Test-UnderPath $dst $ProfileDir)) { Stop-Fail "Manifest path escapes root: $rel" }
-        if (-not (Test-Path -LiteralPath $src -PathType Leaf) -or (Test-Reparse $src) -or (Test-Reparse $dst)) { Stop-Fail "Invalid or missing rollback path: $rel" }
+        if ((Test-ReparseInPath $Rollback $src) -or (Test-ReparseInPath $ProfileDir $dst)) { Stop-Fail "Refusing reparse point in rollback path: $rel" }
+        if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { Stop-Fail "Invalid or missing rollback path: $rel" }
         $sha = Get-Sha256Lower $src
         if ([int64](Get-Item -LiteralPath $src -Force).Length -ne [int64]$e.bytes -or $sha -ine [string]$e.sha256) { Stop-Fail "Backup file SHA-256 mismatch for $rel." }
         $verified.Add([PSCustomObject]@{ Rel = $rel; Src = $src; Dst = $dst; Bytes = [int64]$e.bytes; Sha256 = $sha })
@@ -290,6 +299,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Rollback') {
         if ($v.Rel.ToLowerInvariant().EndsWith('.sqlite')) {
             foreach ($suf in @('-wal', '-shm')) {
                 $sideRel = "$($v.Rel)$suf"
+                if (Test-ReparseInPath $ProfileDir "$($v.Dst)$suf") { Stop-Fail "Refusing reparse point in rollback path: $sideRel" }
                 if ((Test-Path -LiteralPath "$($v.Dst)$suf" -PathType Leaf) -and (-not $toArchive.Contains($sideRel))) { $toArchive.Add($sideRel) }
             }
         }

@@ -503,5 +503,50 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
         NodeFS.rmSync(fx.root, { recursive: true, force: true });
       }
     });
+
+    it.each([
+      {
+        name: "live parent folder",
+        link: "profile/userdata/sub",
+        target: "profile/projects/demo",
+      },
+      {
+        name: "backup parent folder",
+        link: "backups/jeongu-backup-20261230T054000Z/userdata/sub",
+        target: "moved",
+      },
+      {
+        name: "live SQLite side file",
+        link: "profile/userdata/statev2.sqlite-wal",
+        target: "profile/projects/demo",
+      },
+    ])("refuses rollback through a junction at the $name", ({ link, target }) => {
+      const fx = makeFixture();
+      const linkPath = fx.p(link);
+      let linked = false;
+      try {
+        writeFile(fx.p("profile/userdata/sub/item.json"), "item-v1");
+        const upd = fx.update({ RunStamp: "20261230T054000Z" });
+        expect(upd.code, upd.output).toBe(0);
+
+        writeFile(fx.p("profile/projects/demo/item.json"), "project work");
+        writeFile(fx.p("profile/userdata/settings.json"), '{"v":2}');
+        if (NodeFS.existsSync(linkPath)) NodeFS.renameSync(linkPath, fx.p("moved"));
+        NodeFS.symlinkSync(fx.p(target), linkPath, "junction");
+        linked = true;
+
+        const rb = fx.rollback(fx.p("backups/jeongu-backup-20261230T054000Z"), "20261230T054500Z");
+        expect(NodeFS.readFileSync(fx.p("profile/projects/demo/item.json"), "utf8")).toBe(
+          "project work",
+        );
+        expect(NodeFS.readFileSync(fx.p("profile/userdata/settings.json"), "utf8")).toBe('{"v":2}');
+        expect(NodeFS.readdirSync(fx.p("archive"))).toEqual([]);
+        expect(rb.code).not.toBe(0);
+        expect(rb.output).toMatch(/refusing reparse point in rollback path/i);
+      } finally {
+        if (linked) NodeFS.unlinkSync(linkPath);
+        NodeFS.rmSync(fx.root, { recursive: true, force: true });
+      }
+    });
   },
 );
