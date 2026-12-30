@@ -26,7 +26,6 @@ import {
 } from "../jeongu/testDiffGuard.ts";
 import { normalizeText, SERVER_BRIEF_HEADER_RE } from "../orchestration-v2/ProposalGate.ts";
 import { readProposalDraft } from "../proposal/ProposalDraft.ts";
-import { unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 import { JUDGE_RETHINK, premiseCheckOf } from "./delegatedTaskModes.ts";
 
 const ALLOWED_GIT_REVIEW_KEYS: ReadonlySet<string> = new Set([
@@ -510,11 +509,9 @@ function isWithinRealRoots(
   });
 }
 
-function spawnGitRo(
-  env: NodeJS.ProcessEnv,
+function execGitRo(
   cwd: string,
   args: ReadonlyArray<string>,
-  input: string,
 ): Effect.Effect<{ readonly code: number; readonly stdout: string; readonly stderr: string }> {
   return Effect.callback((resume) => {
     const fullArgs = [
@@ -532,11 +529,11 @@ function spawnGitRo(
       cwd,
       ...args,
     ];
-    const child = NodeChildProcess.execFile(
+    NodeChildProcess.execFile(
       "git",
       fullArgs,
       {
-        env,
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
         windowsHide: true,
         timeout: 30_000,
         maxBuffer: 16 * 1024 * 1024,
@@ -557,27 +554,8 @@ function spawnGitRo(
         );
       },
     );
-    // Git may exit before it reads this. Its exit code then says why.
-    child.stdin?.on("error", () => undefined).end(input);
   });
 }
-
-export const execGitRo = (cwd: string, args: ReadonlyArray<string>, input = "") =>
-  Effect.flatMap(HostProcess.Platform, (platform) => {
-    const env = { ...process.env, ...unsetInheritedRepositoryEnv(process.env, platform) };
-    // A graft file gives commits other parents.
-    const own = { GIT_GRAFT_FILE: undefined, GIT_OPTIONAL_LOCKS: "0" };
-    return spawnGitRo({ ...env, ...own }, cwd, args, input);
-  });
-
-/** The folder that every work copy of a repository shares, or null when nothing can tell. */
-export const gitCommonDirOf = (cwd: string) =>
-  execGitRo(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).pipe(
-    Effect.map(({ code, stdout }) => {
-      const real = code === 0 ? tryRealpathNative(stdout.trim()) : null;
-      return real === null || NETWORK_OR_DEVICE_RE.test(real) ? null : real;
-    }),
-  );
 
 /** Git's own word for it: a failed `rev-parse HEAD` can also be a timeout or an unreadable repository. */
 export const hasNoCommits = (cwd: string) =>
@@ -607,7 +585,6 @@ export interface AssembleGitReviewBriefOptions {
 
 export interface ResolvedGitReview extends ReviewTarget {
   readonly repoRoot: string;
-  readonly gitCommonDir: string | null;
   readonly nameStatusZ: string;
   readonly baseRecord: string;
   readonly round: 1 | 2;
@@ -762,7 +739,6 @@ export const resolveGitReview = Effect.fn("gitReviewBrief.resolve")(function* (
       "Git worktree top-level directory resolves outside this thread's workspace roots.",
     );
   }
-  const gitCommonDir = yield* gitCommonDirOf(toplevelRealPath);
   if (!repoInAllowedRoots || !toplevelInAllowedRoots) {
     const projectRootReal =
       options?.projectWorkspaceRoot !== undefined
@@ -775,12 +751,23 @@ export const resolveGitReview = Effect.fn("gitReviewBrief.resolve")(function* (
         "Unable to resolve project workspace root to verify child worktree Git common directory.",
       );
     }
-    const projectCommonDir = yield* gitCommonDirOf(projectRootReal);
-    if (
-      gitCommonDir === null ||
-      projectCommonDir === null ||
-      !isSamePath(gitCommonDir, projectCommonDir)
-    ) {
+    const commonDirArgs = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    const [wtCommon, projCommon] = yield* Effect.all([
+      execGitRo(toplevelRealPath, commonDirArgs),
+      execGitRo(projectRootReal, commonDirArgs),
+    ]);
+    const resolveCommon = (res: { readonly code: number; readonly stdout: string }) => {
+      const raw = res.stdout.trim();
+      const real = res.code === 0 && raw.length > 0 ? tryRealpathNative(raw) : null;
+      return real !== null && !NETWORK_OR_DEVICE_RE.test(real)
+        ? isWin
+          ? real.toLowerCase()
+          : real
+        : null;
+    };
+    const wtCommonReal = resolveCommon(wtCommon);
+    const projCommonReal = resolveCommon(projCommon);
+    if (wtCommonReal === null || projCommonReal === null || wtCommonReal !== projCommonReal) {
       return yield* invalidRequest(
         "Child worktree Git common directory does not match this project's Git repository.",
       );
@@ -863,7 +850,6 @@ export const resolveGitReview = Effect.fn("gitReviewBrief.resolve")(function* (
   return {
     checkout: toplevelRealPath,
     repoRoot,
-    gitCommonDir,
     baseSha: baseShaResolved,
     headSha: headShaResolved,
     anchorKind: hasFinishLine ? "finish line" : "pickup",
@@ -997,7 +983,6 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
     diffGuardHeader,
     ...(reviewCalloutsHeader !== undefined ? [reviewCalloutsHeader] : []),
     `WORKTREE: ${repoRoot}`,
-    ...(review.gitCommonDir === null ? [] : [`GIT_COMMON_DIR: ${review.gitCommonDir}`]),
     `BASE_SHA: ${baseSha}`,
     `HEAD_SHA: ${headSha}`,
     `BASE_RECORD: ${review.baseRecord}`,
@@ -1008,9 +993,6 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
     ...(options?.priorVerdicts !== undefined ? [`PRIOR_VERDICTS: ${options.priorVerdicts}`] : []),
     ...(review.rethink === undefined ? [] : [`RETHINK: ${review.rethink}`]),
   ];
-  if (headerLines.some((line) => ANCHOR_FORBIDDEN_RE.test(line))) {
-    return yield* invalidRequest("A path or value of this gitReview contains a line break.");
-  }
   const bodyLines = [
     "",
     "Read-only cross-family vertical-slice review. Change nothing and start no agents.",
@@ -1047,8 +1029,6 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
  */
 export function readServerReviewBrief(prompt: string):
   | (Pick<ReviewTarget, "checkout" | "baseSha" | "headSha" | "anchorPath"> & {
-      /** The repository it was in. Absent from briefs written before the server recorded it. */
-      gitCommonDir: string | undefined;
       round: number;
       rethink: string | undefined;
     })
@@ -1071,7 +1051,6 @@ export function readServerReviewBrief(prompt: string):
     baseSha,
     headSha,
     anchorPath,
-    gitCommonDir: header.get("GIT_COMMON_DIR"),
     round: header.get("REVIEW_ROUND")?.startsWith("2") === true ? 2 : 1,
     rethink: header.get("RETHINK"),
   };
