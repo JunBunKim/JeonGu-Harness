@@ -16,6 +16,7 @@ const VERIFICATION_HELPERS = [
   "turn1TokenBudget.ts:checkTurn1TokenCeilings",
 ];
 const DEFERRED_OR_SIBLING_OWNED = [
+  "landingCoverage.ts:findLandingBlockers",
   "settlementHolds.ts:resolveJeonGuSettlementDecision",
   "settlementHolds.ts:upsertSettlementHold",
   "settlementHolds.ts:releaseSettlementHold",
