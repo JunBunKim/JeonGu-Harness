@@ -238,7 +238,7 @@ const restrictToUntrusted = Effect.fn("ManagedPolicy.restrictToUntrusted")(funct
   return ManagedPolicy.of({
     ...restricted,
     installed: installed.document,
-    providers: withoutProtectedVariables(restricted.providers),
+    providers: withoutProtectedVariables(restricted.providers, yield* HostProcess.Platform),
   });
 });
 

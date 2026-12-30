@@ -106,12 +106,17 @@ const PROTECTED_NAMES: ReadonlySet<string> = new Set([
   ...Object.keys(UNTRUSTED_FORCED_ENVIRONMENT),
 ]);
 
+/** Off Windows, untrusted mode starts Git through `/bin/sh`, which can run the files these name. */
+const POSIX_PROTECTED_NAMES: ReadonlySet<string> = new Set(["ENV", "BASH_ENV"]);
+
 /**
  * Whether an untrusted session decides this variable, so no setting or request may set or unset it.
  * Every spelling counts on every platform: Git for Windows reads names without regard to case.
  */
-export const isUntrustedProtectedEnvName = (name: string): boolean =>
-  /^GIT_/iu.test(name) || PROTECTED_NAMES.has(name.toUpperCase());
+export const isUntrustedProtectedEnvName = (name: string, platform: NodeJS.Platform): boolean =>
+  /^GIT_/iu.test(name) ||
+  PROTECTED_NAMES.has(name.toUpperCase()) ||
+  (platform !== "win32" && POSIX_PROTECTED_NAMES.has(name.toUpperCase()));
 
 const sealed = new WeakSet<NodeJS.ProcessEnv>();
 
@@ -124,10 +129,12 @@ export const isEnvironmentSealed = (environment: NodeJS.ProcessEnv): boolean =>
   sealed.has(environment);
 
 /** Whether a variable laid over this host's environment may reach a child process. */
-export const mayOverrideEnvironment = Effect.map(
-  Environment,
-  (host) => (name: string) => !isEnvironmentSealed(host) || !isUntrustedProtectedEnvName(name),
-);
+export const mayOverrideEnvironment = Effect.gen(function* () {
+  const host = yield* Environment;
+  const platform = yield* Platform;
+  return (name: string) =>
+    !isEnvironmentSealed(host) || !isUntrustedProtectedEnvName(name, platform);
+});
 
 export const WorkingDirectory = Context.Reference<string>(
   "@t3tools/shared/HostProcess/WorkingDirectory",

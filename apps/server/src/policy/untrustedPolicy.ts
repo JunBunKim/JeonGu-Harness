@@ -36,13 +36,16 @@ export const withUntrustedRestrictions = (
 };
 
 /** Hides variables the session decides from provider instances and refuses saving new ones. */
-export const withoutProtectedVariables = (providers: ManagedProviders): ManagedProviders => ({
+export const withoutProtectedVariables = (
+  providers: ManagedProviders,
+  platform: NodeJS.Platform,
+): ManagedProviders => ({
   ...providers,
   applyLimits: (settings) => {
     const limited = providers.applyLimits(settings);
     const instances = Object.entries(limited.providerInstances);
     const holdsProtected = instances.some(([, { environment }]) =>
-      environment?.some(({ name }) => HostProcess.isUntrustedProtectedEnvName(name)),
+      environment?.some(({ name }) => HostProcess.isUntrustedProtectedEnvName(name, platform)),
     );
     if (!holdsProtected) return limited;
     const providerInstances = Object.fromEntries(
@@ -50,7 +53,9 @@ export const withoutProtectedVariables = (providers: ManagedProviders): ManagedP
         id,
         {
           ...instance,
-          environment: environment.filter((v) => !HostProcess.isUntrustedProtectedEnvName(v.name)),
+          environment: environment.filter(
+            (v) => !HostProcess.isUntrustedProtectedEnvName(v.name, platform),
+          ),
         },
       ]),
     ) as ServerSettings["providerInstances"];
@@ -61,7 +66,7 @@ export const withoutProtectedVariables = (providers: ManagedProviders): ManagedP
       const stored = Object.entries(current.providerInstances).find(([key]) => key === id)?.[1];
       const added = instance.environment?.find(
         (variable) =>
-          HostProcess.isUntrustedProtectedEnvName(variable.name) &&
+          HostProcess.isUntrustedProtectedEnvName(variable.name, platform) &&
           !stored?.environment?.some((it) => JSON.stringify(it) === JSON.stringify(variable)),
       );
       if (added !== undefined) {

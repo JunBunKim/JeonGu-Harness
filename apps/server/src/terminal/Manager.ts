@@ -2070,7 +2070,8 @@ function createTerminalSpawnEnv(
   const envName = (key: string) => (platform === "win32" ? key.toUpperCase() : key);
   // An untrusted server's hardened values reach the shell whatever the request or provider says.
   const isFixed = (key: string) =>
-    HostProcess.isEnvironmentSealed(baseEnv) && HostProcess.isUntrustedProtectedEnvName(key);
+    HostProcess.isEnvironmentSealed(baseEnv) &&
+    HostProcess.isUntrustedProtectedEnvName(key, platform);
   const unset = new Set(runtimeUnsetEnv.filter((key) => !isFixed(key)).map(envName));
   const spawnEnv: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {

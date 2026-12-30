@@ -179,7 +179,25 @@ export const isInside = Effect.fnUntraced(function* (root: string, folder: strin
   return folder === root || folder.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
 });
 
-/** Checks a folder that may not exist yet: its spelling first, then every part already on disk. */
+/**
+ * Whether a canonical folder may be on PATH: outside the repository, whose files would otherwise
+ * run as commands, and still one entry once PATH is split.
+ */
+export const mayBeOnPath = Effect.fnUntraced(function* (
+  folder: string,
+  repoRoot: UntrustedRepoPath,
+) {
+  const platform = yield* HostProcess.Platform;
+  // Ignoring case can only leave out more folders here.
+  const fold = (value: string) => (platform === "linux" ? value : value.toLowerCase());
+  if (folder.includes(hostPath(platform === "win32").delimiter)) return false;
+  return !(yield* isInside(fold(repoRoot), fold(folder)));
+});
+
+/**
+ * Checks a folder that may not exist yet: its spelling first, then every part already on disk.
+ * Only reads, and returns the canonical path the folder will have.
+ */
 export const inspectPlannedFolder = Effect.fn("untrustedPath.inspectPlannedFolder")(function* (
   raw: string,
 ) {
@@ -189,7 +207,8 @@ export const inspectPlannedFolder = Effect.fn("untrustedPath.inspectPlannedFolde
   if (refusal !== null) return yield* refuse(refusal, raw);
   const { root } = path.parse(raw);
   let existing = yield* inspectLocalPath(root, "folder");
-  for (const segment of raw.slice(root.length).split(path.sep).filter(Boolean)) {
+  const segments = raw.slice(root.length).split(path.sep).filter(Boolean);
+  for (const [index, segment] of segments.entries()) {
     const next = path.join(existing, segment);
     const present = yield* readDisk(next, () =>
       NodeFSP.lstat(next).then(
@@ -200,9 +219,10 @@ export const inspectPlannedFolder = Effect.fn("untrustedPath.inspectPlannedFolde
         },
       ),
     );
-    if (!present) return;
+    if (!present) return path.join(existing, ...segments.slice(index));
     existing = yield* inspectLocalPath(next, "folder");
   }
+  return existing;
 });
 
 /** Accepts only an existing folder on a local drive with no link anywhere in its ancestry. */
@@ -249,20 +269,15 @@ export const scrubPathForUntrusted = Effect.fn("untrustedPath.scrubPath")(functi
   rawPath: string,
   repoRoot: UntrustedRepoPath,
 ) {
-  const platform = yield* HostProcess.Platform;
-  const windows = platform === "win32";
+  const windows = yield* HostProcess.isWindows;
   const path = hostPath(windows);
-  // Ignoring case can only leave out more folders here.
-  const fold = (value: string) => (platform === "linux" ? value : value.toLowerCase());
   const entries = rawPath
     .split(path.delimiter)
     .filter((entry) => (windows ? /^[a-z]:[\\/]/iu.test(entry) : path.isAbsolute(entry)));
   const folders = yield* Effect.forEach(entries, (entry) =>
     inspectLocalPath(entry, "folder").pipe(
       Effect.flatMap((folder) =>
-        Effect.map(isInside(fold(repoRoot), fold(folder)), (inside) =>
-          inside || folder.includes(path.delimiter) ? null : folder,
-        ),
+        Effect.map(mayBeOnPath(folder, repoRoot), (allowed) => (allowed ? folder : null)),
       ),
       Effect.orElseSucceed(() => null),
     ),
