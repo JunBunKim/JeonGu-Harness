@@ -4,7 +4,7 @@ import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { createPackageWithOptions, extractFile } from "@electron/asar";
+import { createPackageWithOptions, extractFile, listPackage } from "@electron/asar";
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as FileSystem from "effect/FileSystem";
@@ -27,7 +27,9 @@ import {
   packWindowsServerAsar,
   pruneOnnxBindings,
   renderMacPasskeyEntitlements,
+  resolveDesktopAuthor,
   resolveDesktopBuildIconAssets,
+  resolveDesktopPackageMetadata,
   resolveDesktopProductName,
   resolveDesktopStagePackageName,
   resolveDesktopWebAssetBrand,
@@ -355,6 +357,13 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         }
 
         assert.equal(resolveDesktopStagePackageName(), "jeongu");
+        assert.equal(resolveDesktopAuthor(), "JeonGu");
+        for (const platform of ["win", "mac", "linux"] as const) {
+          assert.equal(resolveDesktopPackageMetadata(platform).author, "JeonGu");
+        }
+        assert.notProperty(resolveDesktopPackageMetadata("win"), "homepage");
+        assert.notProperty(resolveDesktopPackageMetadata("mac"), "homepage");
+        assert.isNotEmpty(resolveDesktopPackageMetadata("linux").homepage);
 
         const webOverrides = resolveWebIconOverrides("jeongu", "apps/server/dist/client");
         assert.equal(webOverrides.length, 6);
@@ -673,6 +682,52 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.isFalse(excludes("universal", file), file);
     }
   });
+
+  it.effect("keeps pnpm install metadata out of packaged archives", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pnpm-metadata-test-" });
+        const sourceDir = path.join(tempDir, "server");
+        const pnpmMetadata = [
+          "node_modules/.modules.yaml",
+          "node_modules/.pnpm-workspace-state-v1.json",
+          "apps/server/node_modules/.modules.yaml",
+          "apps/server/node_modules/.pnpm-workspace-state-v1.json",
+        ];
+        const runtimeFiles = [
+          "apps/server/dist/bin.mjs",
+          "apps/server/node_modules/nested/index.js",
+          "node_modules/native/addon.node",
+          "node_modules/native/index.js",
+        ];
+        for (const file of [...pnpmMetadata, ...runtimeFiles]) {
+          const filePath = path.join(sourceDir, file);
+          yield* fs.makeDirectory(path.dirname(filePath), { recursive: true });
+          yield* fs.writeFileString(filePath, "MZ fixture");
+        }
+
+        const asarPath = path.join(tempDir, "server.asar");
+        yield* packWindowsServerAsar({ sourceDir, asarPath, arch: "x64" });
+        const packed = listPackage(asarPath, { isPack: false }).map((entry) =>
+          entry.replaceAll("\\", "/").replace(/^\//, ""),
+        );
+
+        assert.deepStrictEqual(
+          pnpmMetadata.filter((file) => packed.includes(file)),
+          [],
+        );
+        assert.includeMembers(packed, runtimeFiles);
+        for (const file of pnpmMetadata) {
+          assert.isTrue(
+            DESKTOP_FILE_EXCLUSIONS.some((glob) => NodePath.matchesGlob(file, glob.slice(1))),
+            file,
+          );
+        }
+      }),
+    ),
+  );
 
   it.effect("unpacks target Windows natives while excluding the other architecture", () =>
     Effect.scoped(
