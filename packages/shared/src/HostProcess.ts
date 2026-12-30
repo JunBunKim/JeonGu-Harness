@@ -102,6 +102,9 @@ export const UNTRUSTED_FORCED_ENVIRONMENT = {
 
 const PROTECTED_NAMES: ReadonlySet<string> = new Set([
   "PATH",
+  // Files a shell runs before its script, such as the one untrusted mode starts Git with.
+  "ENV",
+  "BASH_ENV",
   ...GIT_CREDENTIAL_ENV_NAMES,
   ...Object.keys(UNTRUSTED_FORCED_ENVIRONMENT),
 ]);

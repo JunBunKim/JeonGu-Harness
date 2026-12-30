@@ -9,6 +9,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
 import { auditUntrustedRepo } from "./untrustedGitConfig.ts";
@@ -114,9 +116,70 @@ const spawnedGit = Effect.fnUntraced(function* (env: NodeJS.ProcessEnv) {
   return yield* fs.realPath(command).pipe(Effect.orElseSucceed(() => null));
 });
 
+const quoteShell = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+
 /**
- * Puts the audited Git first and drops every folder that holds another one, system folders
- * included: were the audited file removed, commands must fail instead of running an unchecked Git.
+ * Off Windows, Git shares `/usr/bin` with the system's other tools. A folder holding only this
+ * script goes before it on PATH, so the tools stay and `git` still means the audited file.
+ */
+export const writeGitWrapper = Effect.fnUntraced(function* (isolationDir: string, realGit: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  if (/[\0\r\n]/u.test(realGit)) {
+    return yield* new UntrustedModeError({
+      detail: "the path of the checked Git contains control characters.",
+    });
+  }
+  const folder = path.join(isolationDir, "bin");
+  return yield* Effect.gen(function* () {
+    yield* fs.makeDirectory(folder);
+    const wrapper = path.join(yield* validateUntrustedRepoPath(folder), "git");
+    const script = `#!/bin/sh\nexec ${quoteShell(realGit)} "$@"\n`;
+    yield* fs.writeFileString(wrapper, script, { flag: "wx", mode: 0o755 });
+    // The umask can take the execute bits from the mode above.
+    yield* fs.chmod(wrapper, 0o755);
+    return wrapper;
+  }).pipe(
+    Effect.mapError(
+      ({ message }) =>
+        new UntrustedModeError({ detail: `no Git wrapper could be made in ${folder}: ${message}` }),
+    ),
+  );
+});
+
+/** Started by its path: past a `git` that a noexec mount refuses, a PATH lookup finds the next. */
+export const probeGitWrapper = Effect.fnUntraced(function* (
+  isolationDir: string,
+  wrapper: string,
+  env: NodeJS.ProcessEnv,
+) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const exitCode = yield* spawner
+    .exitCode(
+      ChildProcess.make(wrapper, ["--version"], {
+        cwd: isolationDir,
+        env,
+        extendEnv: false,
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      }),
+    )
+    .pipe(
+      Effect.timeout("15 seconds"),
+      Effect.mapError(
+        ({ message }) =>
+          new UntrustedModeError({ detail: `${wrapper} could not be started: ${message}` }),
+      ),
+    );
+  if (exitCode === 0) return;
+  return yield* new UntrustedModeError({ detail: `${wrapper} exited with ${exitCode}.` });
+});
+
+/**
+ * Puts the given Git first and drops every folder that holds another one: were that file removed,
+ * commands must fail instead of running an unchecked Git. Only a literal `/usr/bin` stays off
+ * Windows, because the system's own tools live there.
  */
 export const pathForAuditedGit = Effect.fnUntraced(function* (
   scrubbedPath: string,
@@ -132,7 +195,7 @@ export const pathForAuditedGit = Effect.fnUntraced(function* (
     scrubbedPath.split(delimiter).filter((folder) => folder !== "" && folder !== gitFolder),
     (folder) =>
       Effect.forEach(names, (name) => fs.exists(path.join(folder, name))).pipe(
-        Effect.map((found) => !found.includes(true)),
+        Effect.map((found) => !found.includes(true) || (!windows && folder === "/usr/bin")),
         Effect.orElseSucceed(() => false),
       ),
     { concurrency: 8 },
@@ -179,22 +242,35 @@ export const enterUntrustedMode = Effect.fn("untrustedMode.enter")(function* (
     gitEnv,
     gitExecutable,
   } = yield* auditUntrustedRepo({ rawRepoPath, rawPath: prepend(launched ?? found), isolationDir });
-  const hardenedPath = yield* pathForAuditedGit(scrubbedPath, gitExecutable);
+  const launcher =
+    platform === "win32"
+      ? gitExecutable
+      : yield* writeGitWrapper(isolationDir, yield* fs.realPath(gitExecutable));
+  const hardenedPath = yield* pathForAuditedGit(scrubbedPath, launcher);
   const actual = yield* spawnedGit(withPath(environment, hardenedPath, platform));
-  if (actual === null || actual !== (yield* fs.realPath(gitExecutable))) {
+  if (actual === null || actual !== (yield* fs.realPath(launcher))) {
     return yield* new UntrustedModeError({
-      detail: `Git commands would run ${actual ?? "a script or nothing"} instead of the checked ${gitExecutable}.`,
+      detail: `Git commands would run ${actual ?? "a script or nothing"} instead of the checked ${launcher}.`,
     });
+  }
+  const harden = (target: NodeJS.ProcessEnv) => {
+    for (const name of Object.keys(target)) {
+      // Off Windows, Git starts through /bin/sh, which can run the file that ENV or BASH_ENV names.
+      if (/^GIT_/iu.test(name) || (platform !== "win32" && /^(?:BASH_)?ENV$/iu.test(name))) {
+        delete target[name];
+      }
+    }
+    applyShellEnvironment(target, { PATH: hardenedPath }, platform);
+    return Object.assign(target, gitEnv, HostProcess.UNTRUSTED_FORCED_ENVIRONMENT);
+  };
+  if (platform !== "win32") {
+    yield* probeGitWrapper(isolationDir, launcher, harden({ ...environment }));
   }
   // Exclusive, so of two servers starting at once only one gets the folder.
   yield* fs.writeFileString(claimPath, repoRoot, { flag: "wx" });
 
   yield* Effect.sync(() => {
-    for (const name of Object.keys(environment)) {
-      if (/^GIT_/iu.test(name)) delete environment[name];
-    }
-    applyShellEnvironment(environment, { PATH: hardenedPath }, platform);
-    Object.assign(environment, gitEnv, HostProcess.UNTRUSTED_FORCED_ENVIRONMENT);
+    harden(environment);
     HostProcess.sealEnvironment(environment);
   });
   return { ...config, untrustedRepoPath: repoRoot };
