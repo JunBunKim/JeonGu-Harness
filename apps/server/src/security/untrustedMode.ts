@@ -16,7 +16,9 @@ import * as ServerConfig from "../config.ts";
 import { auditUntrustedRepo } from "./untrustedGitConfig.ts";
 import {
   inspectPlannedFolder,
+  mayBeOnPath,
   resolveSafeGitExecutable,
+  type UntrustedRepoPath,
   validateUntrustedRepoPath,
 } from "./untrustedPath.ts";
 
@@ -116,13 +118,28 @@ const spawnedGit = Effect.fnUntraced(function* (env: NodeJS.ProcessEnv) {
   return yield* fs.realPath(command).pipe(Effect.orElseSucceed(() => null));
 });
 
+/** The wrapper's folder leads PATH, so it obeys the rule every other folder there does. */
+const requireSafeWrapperFolder = Effect.fnUntraced(function* (
+  folder: string,
+  repoRoot: UntrustedRepoPath,
+) {
+  if (yield* mayBeOnPath(folder, repoRoot)) return;
+  return yield* new UntrustedModeError({
+    detail: `${folder} is inside the repository or cannot be on PATH. Pass --base-dir with a folder elsewhere.`,
+  });
+});
+
 const quoteShell = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
 /**
  * Off Windows, Git shares `/usr/bin` with the system's other tools. A folder holding only this
  * script goes before it on PATH, so the tools stay and `git` still means the audited file.
  */
-export const writeGitWrapper = Effect.fnUntraced(function* (isolationDir: string, realGit: string) {
+export const writeGitWrapper = Effect.fnUntraced(function* (
+  isolationDir: string,
+  realGit: string,
+  repoRoot: UntrustedRepoPath,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   if (/[\0\r\n]/u.test(realGit)) {
@@ -132,17 +149,24 @@ export const writeGitWrapper = Effect.fnUntraced(function* (isolationDir: string
   }
   const folder = path.join(isolationDir, "bin");
   return yield* Effect.gen(function* () {
+    yield* requireSafeWrapperFolder(yield* inspectPlannedFolder(folder), repoRoot);
     yield* fs.makeDirectory(folder);
-    const wrapper = path.join(yield* validateUntrustedRepoPath(folder), "git");
+    // Again, now that it exists: a folder above it can have become a link in between.
+    const canonical = yield* validateUntrustedRepoPath(folder);
+    yield* requireSafeWrapperFolder(canonical, repoRoot);
+    const wrapper = path.join(canonical, "git");
     const script = `#!/bin/sh\nexec ${quoteShell(realGit)} "$@"\n`;
     yield* fs.writeFileString(wrapper, script, { flag: "wx", mode: 0o755 });
     // The umask can take the execute bits from the mode above.
     yield* fs.chmod(wrapper, 0o755);
     return wrapper;
   }).pipe(
-    Effect.mapError(
-      ({ message }) =>
-        new UntrustedModeError({ detail: `no Git wrapper could be made in ${folder}: ${message}` }),
+    Effect.mapError((cause) =>
+      cause._tag === "UntrustedModeError"
+        ? cause
+        : new UntrustedModeError({
+            detail: `no Git wrapper could be made in ${folder}: ${cause.message}`,
+          }),
     ),
   );
 });
@@ -219,6 +243,13 @@ export const enterUntrustedMode = Effect.fn("untrustedMode.enter")(function* (
 
   const platform = yield* HostProcess.Platform;
   yield* requireFreshState(config, isolationDir);
+  if (platform !== "win32") {
+    // Before anything is created: a refused data folder can be inside the repository.
+    yield* requireSafeWrapperFolder(
+      yield* inspectPlannedFolder(path.join(isolationDir, "bin")),
+      yield* validateUntrustedRepoPath(rawRepoPath),
+    );
+  }
   yield* ServerConfig.ensureServerDirectories(config);
   yield* fs.makeDirectory(config.cwd, { recursive: true });
   yield* fs.makeDirectory(path.dirname(config.serverTracePath), { recursive: true });
@@ -245,7 +276,7 @@ export const enterUntrustedMode = Effect.fn("untrustedMode.enter")(function* (
   const launcher =
     platform === "win32"
       ? gitExecutable
-      : yield* writeGitWrapper(isolationDir, yield* fs.realPath(gitExecutable));
+      : yield* writeGitWrapper(isolationDir, yield* fs.realPath(gitExecutable), repoRoot);
   const hardenedPath = yield* pathForAuditedGit(scrubbedPath, launcher);
   const actual = yield* spawnedGit(withPath(environment, hardenedPath, platform));
   if (actual === null || actual !== (yield* fs.realPath(launcher))) {

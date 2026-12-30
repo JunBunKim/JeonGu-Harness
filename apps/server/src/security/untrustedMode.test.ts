@@ -37,7 +37,12 @@ import { providerHostEnvironment, unmanagedProviders } from "../policy/managedPr
 import { withoutProtectedVariables } from "../policy/untrustedPolicy.ts";
 import { isProcessAlive } from "../serverRuntimeState.ts";
 import { awaitServerRuntimeState } from "./qualify.ts";
-import { resolveSafeGitExecutable, validateUntrustedRepoPath } from "./untrustedPath.ts";
+import {
+  mayBeOnPath,
+  resolveSafeGitExecutable,
+  UntrustedRepoPath,
+  validateUntrustedRepoPath,
+} from "./untrustedPath.ts";
 import {
   assertNoAmbientCredentials,
   enterUntrustedMode,
@@ -186,6 +191,28 @@ it.effect("fixes a shell's startup files only off Windows", () =>
         const verdict = providers.vetWrite(DEFAULT_SERVER_SETTINGS, withVariables([name]));
         assert.equal(verdict._tag, free.includes(name) ? "Allowed" : "Locked", platform + name);
       }
+    }
+  }),
+);
+
+it.effect("keeps the repository's folders and split entries off PATH", () =>
+  Effect.gen(function* () {
+    for (const [platform, repo, folder, allowed] of [
+      ["linux", "/r/repo", "/r/repo", false],
+      ["linux", "/r/repo", "/r/repo/sub/bin", false],
+      ["linux", "/r/repo", "/r/REPO/sub/bin", true],
+      ["linux", "/r/repo", "/r/repo-outside/bin", true],
+      ["linux", "/r/repo", "/r/a:b/bin", false],
+      ["darwin", "/r/repo", "/r/REPO/sub/bin", false],
+      ["darwin", "/r/repo", "/r/repo-outside/bin", true],
+      ["darwin", "/r/repo", "/r/a:b/bin", false],
+      ["win32", "C:\\r\\repo", "C:\\r\\REPO\\bin", false],
+      ["win32", "C:\\r\\repo", "C:\\r\\repo-outside\\bin", true],
+    ] as const) {
+      const verdict = yield* mayBeOnPath(folder, UntrustedRepoPath.make(repo)).pipe(
+        Effect.provideService(HostProcess.Platform, platform),
+      );
+      assert.equal(verdict, allowed, `${platform} ${folder}`);
     }
   }),
 );
@@ -381,10 +408,61 @@ it.layer(NodeServices.layer)("enterUntrustedMode", (it) => {
     }),
   );
 
+  it.effect("puts no Git wrapper where the repository or a split PATH decides what runs", () =>
+    Effect.gen(function* () {
+      const { fs, path, root, repo } = yield* makeFixture;
+      const repoRoot = yield* validateUntrustedRepoPath(repo);
+      const split = path.join(root, (yield* HostProcess.isWindows) ? "a;b" : "a:b");
+      const inside = path.join(repo, "sub");
+      const sibling = `${repo}-outside`;
+      for (const folder of [split, inside, sibling]) yield* fs.makeDirectory(folder);
+      const listing = fs.readDirectory(root, { recursive: true });
+      const before = yield* listing;
+      for (const folder of [split, inside, repo]) {
+        const refusal = yield* Effect.flip(writeGitWrapper(folder, "/usr/bin/git", repoRoot));
+        assert.equal(refusal._tag, "UntrustedModeError", folder);
+        assert.deepEqual(yield* listing, before, folder);
+      }
+      assert.equal(
+        yield* writeGitWrapper(sibling, "/usr/bin/git", repoRoot),
+        path.join(sibling, "bin", "git"),
+      );
+    }),
+  );
+
+  it.effect("refuses, off Windows, a data folder in the repository before touching it", () =>
+    Effect.gen(function* () {
+      const { fs, root, repo, enter } = yield* makeFixture;
+      // Windows puts no folder of its own on PATH.
+      if (yield* HostProcess.isWindows) {
+        yield* enter(repo, "repo/sub");
+        return;
+      }
+      const listing = fs.readDirectory(repo, { recursive: true });
+      const before = yield* listing;
+      for (const [platform, home] of [
+        ["linux", "repo"],
+        ["linux", "repo/sub"],
+        ["darwin", "REPO/sub"],
+      ] as const) {
+        const refusal = yield* Effect.flip(
+          enter(repo, home).pipe(Effect.provideService(HostProcess.Platform, platform)),
+        );
+        assert.equal(refusal._tag, "UntrustedModeError", home);
+        assert.deepEqual(yield* listing, before, home);
+      }
+      yield* Effect.flip(enter(repo, "a:b"));
+      const beside = yield* fs.readDirectory(root);
+      assert.isFalse(beside.includes("REPO") || beside.includes("a:b"));
+      yield* enter(repo, "repo-outside");
+    }),
+  );
+
   it.effect("wraps any audited Git path that one line of shell can hold", () =>
     Effect.gen(function* () {
-      const { fs, path, root } = yield* makeFixture;
-      const wrapper = yield* writeGitWrapper(root, "/opt/it's $(a) git/bin/git");
+      const { fs, path, root, repo } = yield* makeFixture;
+      const repoRoot = yield* validateUntrustedRepoPath(repo);
+      const wrapper = yield* writeGitWrapper(root, "/opt/it's $(a) git/bin/git", repoRoot);
       assert.equal(wrapper, path.join(root, "bin", "git"));
       assert.equal(
         yield* fs.readFileString(wrapper),
@@ -393,13 +471,15 @@ it.layer(NodeServices.layer)("enterUntrustedMode", (it) => {
       for (const [index, character] of ["\0", "\r", "\n"].entries()) {
         const folder = path.join(root, `refused-${index}`);
         yield* fs.makeDirectory(folder);
-        const refusal = yield* Effect.flip(writeGitWrapper(folder, `/opt/${character}/git`));
+        const refusal = yield* Effect.flip(
+          writeGitWrapper(folder, `/opt/${character}/git`, repoRoot),
+        );
         assert.equal(refusal._tag, "UntrustedModeError");
         assert.isFalse(yield* fs.exists(path.join(folder, "bin", "git")));
       }
       // The folder is taken, as when the wrapper cannot be written.
       assert.equal(
-        (yield* Effect.flip(writeGitWrapper(root, "/usr/bin/git")))._tag,
+        (yield* Effect.flip(writeGitWrapper(root, "/usr/bin/git", repoRoot)))._tag,
         "UntrustedModeError",
       );
     }),
