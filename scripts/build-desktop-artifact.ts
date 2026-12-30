@@ -1004,7 +1004,6 @@ interface StagePackageJson {
   readonly packageManager: string;
   readonly description: string;
   readonly license: string;
-  readonly homepage: string;
   readonly author: string;
   readonly main: string;
   readonly build: Record<string, unknown>;
@@ -1023,6 +1022,9 @@ export const DESKTOP_FILE_EXCLUSIONS = [
   "!apps/desktop/prod-resources/cursor-sdk/**/*",
   // The installed Claude CLI is supplied explicitly; exclude optional bundled executables, retaining SDK JavaScript.
   "!**/node_modules/@anthropic-ai/claude-agent-sdk-*/**/*",
+  // pnpm records the build machine's absolute paths in these files.
+  "!**/node_modules/.modules.yaml",
+  "!**/node_modules/.pnpm-workspace-state-v1.json",
   "!**/*.map",
   "!**/*.d.cts",
   "!apps/desktop/resources/browser-secret",
@@ -1079,6 +1081,8 @@ export const WINDOWS_SERVER_ASAR_IGNORE_GLOBS = [
   "**/node_modules/@anthropic-ai/claude-agent-sdk-*/**",
   "**/node_modules/.bin",
   "**/node_modules/.bin/**",
+  "**/node_modules/.modules.yaml",
+  "**/node_modules/.pnpm-workspace-state-v1.json",
   "**/*.map",
 ] as const;
 
@@ -2938,6 +2942,22 @@ export function resolveDesktopStagePackageName(): string {
   return JEONGU_BRAND.packageName;
 }
 
+export function resolveDesktopAuthor(): string {
+  return JEONGU_BRAND.productName;
+}
+
+export function resolveDesktopPackageMetadata(): Pick<
+  StagePackageJson,
+  "description" | "license" | "author"
+> {
+  return {
+    description:
+      "JeonGu is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
+    license: "MIT",
+    author: resolveDesktopAuthor(),
+  };
+}
+
 export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   platform: typeof BuildPlatform.Type,
   target: string,
@@ -4233,11 +4253,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     ...(macWebAuthn ? { t3codeWebAuthn: macWebAuthn } : {}),
     private: true,
     packageManager: rootPackageJson.packageManager,
-    description:
-      "JeonGu is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
-    license: "MIT",
-    homepage: "https://t3.codes",
-    author: "T3 Tools",
+    ...resolveDesktopPackageMetadata(),
     main: "apps/desktop/dist-electron/boot.cjs",
     build: yield* createBuildConfig(
       options.platform,
