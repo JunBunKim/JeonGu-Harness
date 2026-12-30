@@ -4,8 +4,8 @@
 // affected packages and their dependents, the test files beside the changed files, and
 // the cross-file checks those miss (agent context budget, React Compiler
 // coverage of the changed client files).
-// A dependency change also gets the unused-patch install check below. CI still
-// runs the full test suites and the jobs listed in the summary.
+// A change to what gets installed also gets the unused-patch install check below.
+// CI still runs the full test suites and the jobs listed in the summary.
 //
 //   vp run check:changed                  compare against the closest merge base with any remote main,
 //                                         or with local main too when there is no origin remote
@@ -24,9 +24,11 @@
 // run's summary.
 //
 // On Windows the check step runs in batches, and the summary names knip as not
-// run instead of failing on it.
+// run instead of failing on it. The tests in known-failures.windows.json run by
+// themselves there, and each must fail with its listed error.
 import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
+import * as NodeUtil from "node:util";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -57,8 +59,10 @@ import {
   LEGACY_WEB_TIMER_ALLOWLIST_CEILING,
 } from "../oxlint-plugin-t3code/allowlistMonotonic.ts";
 import { vitePlusCommand } from "./check-changed-command.ts";
-import { testReport, testReportHeader } from "./lib/cached-tests.ts";
+import { testReportHeader } from "./lib/cached-tests.ts";
+import { KNOWN_FAILURES_PATH, readKnownFailures } from "./lib/known-failures.ts";
 import { enterWorkload } from "./lib/windows-workload.ts";
+import { INSTALL_FIELD } from "./readiness.ts";
 
 const ALLOWLIST_PATH = "oxlint-plugin-t3code/legacy-mock-soup-allowlist.json";
 const WEB_TIMER_ALLOWLIST_PATH = "oxlint-plugin-t3code/legacy-web-timer-allowlist.json";
@@ -83,9 +87,12 @@ export type Outcome = "pass" | "FAIL" | "TIMEOUT";
 
 // Matches ANSI CSI sequences so diagnostic detection works when FORCE_COLOR=1.
 const ANSI_ESCAPE = /\u001b\[[0-9;]*m/g;
-const PRIMARY_DIAGNOSTIC_LINE = /(?:^|\s)(?:FAIL\b|×\s|✕\s|✗\s|error\s+TS\d+:)/;
+const PRIMARY_DIAGNOSTIC_LINE = /(?:^|\s)(?:FAIL\b|[×✕✗✖]\s|error\s+TS\d+:)/;
 const FALLBACK_DIAGNOSTIC_LINE =
   /(?:^|\s)(?:Error:|AssertionError|SyntaxError|TypeError|ReferenceError|ERR_[A-Z0-9_]+|error:)/;
+// Where Vitest or `node --test` names a failed test or file, or the file of a stray error or crash.
+const NAMED_FAILURE_LINE =
+  /^\s*(?:FAIL\b|✖\s)|^test at |error originated in|while running test file/;
 
 export const compactStepOutput = (output: string, maxLines = 40): string => {
   const raw = output.trimEnd().split(/\r?\n/);
@@ -98,6 +105,13 @@ export const compactStepOutput = (output: string, maxLines = 40): string => {
     return [...(before ? [before] : []), ...lines.slice(report)].join("\n");
   }
   if (lines.length <= maxLines) return lines.join("\n");
+  const withNames = (kept: ReadonlyArray<string>) => {
+    const cut = lines.filter(
+      (line) => NAMED_FAILURE_LINE.test(line.replace(ANSI_ESCAPE, "")) && !kept.includes(line),
+    );
+    if (cut.length > 0) cut.unshift("Failures in the omitted lines:");
+    return [...kept, ...cut].join("\n");
+  };
   let firstDiag = -1;
   for (let index = 0; index < lines.length; index++) {
     const rawLine = lines[index]!;
@@ -119,15 +133,15 @@ export const compactStepOutput = (output: string, maxLines = 40): string => {
         `... (${lines.length - end} more lines omitted; rerun without --compact for full output)`,
       );
     }
-    return out.join("\n");
+    return withNames(out);
   }
   const head = Math.floor(maxLines / 2);
   const tail = maxLines - head;
-  return [
+  return withNames([
     ...lines.slice(0, head),
     `... (${lines.length - maxLines} lines omitted; rerun without --compact for full output)`,
     ...lines.slice(lines.length - tail),
-  ].join("\n");
+  ]);
 };
 
 // Vitest exits 0 when -t matches nothing and every case is skipped.
@@ -143,8 +157,8 @@ export interface Step<R> {
   readonly weight?: number;
   // Vitest runs started together race to rebuild node_modules/.vitest-cache (ENOTEMPTY).
   readonly serial?: boolean;
-  // Printed when the step does not pass and prints no test report of its own.
-  readonly missingReport?: string;
+  // Named when the step does not pass and prints no test report of its own, as after a crash.
+  readonly testFiles?: ReadonlyArray<string>;
 }
 
 // Interrupting a step at its timeout closes the scopes of the processes it
@@ -179,15 +193,16 @@ export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
             : `${seconds.toFixed(1)}s`;
         if (!options.compact || outcome !== "pass") {
           yield* Console.log(`\n> vp ${step.name}  ${outcome}  ${time}`);
-          let output = Option.getOrUndefined(result)?.output.trimEnd() ?? "";
-          if (
-            outcome !== "pass" &&
-            step.missingReport &&
-            !output.split(/\r?\n/).includes(testReportHeader)
-          )
-            output += `\n${step.missingReport}`;
+          const output = Option.getOrUndefined(result)?.output.trimEnd() ?? "";
           if (output) {
             yield* Console.log(options.compact ? compactStepOutput(output) : output);
+          }
+          if (
+            outcome !== "pass" &&
+            step.testFiles &&
+            !output.split(/\r?\n/).includes(testReportHeader)
+          ) {
+            yield* Console.log(["This step was given:", ...step.testFiles].join("\n  "));
           }
         }
         return { name: step.name, outcome, time };
@@ -209,6 +224,12 @@ const CacheEntry = Schema.fromJsonString(
 );
 const decodeCacheEntry = Schema.decodeEffect(CacheEntry);
 const encodeCacheEntry = Schema.encodeEffect(CacheEntry);
+
+const decodeManifest = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
+// What pnpm reads from a manifest beyond the fields it records for an install.
+const PNPM_FIELDS = new Set(["packageManager", "pnpm", "overrides", "resolutions"]);
 
 const collectBytes = (stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>) =>
   Stream.runCollect(stream).pipe(Effect.map((chunks) => Buffer.concat(chunks)));
@@ -266,7 +287,8 @@ const INPUT_CATEGORY_LABELS = {
 } as const;
 
 type InputCategory = keyof typeof INPUT_CATEGORY_LABELS;
-export type InputCategoryDigests = Readonly<Record<InputCategory, string>>;
+type FileDigests = Readonly<Record<string, string>>;
+type InputCategoryDigests = Readonly<Record<InputCategory, FileDigests>>;
 
 const classifyIgnoredInput = (file: string) => {
   if (file.endsWith("/")) return "untracked" as const;
@@ -275,13 +297,13 @@ const classifyIgnoredInput = (file: string) => {
   return "env" as const;
 };
 
-export const changedInputCategories = (
-  before: InputCategoryDigests,
-  after: InputCategoryDigests,
-): ReadonlyArray<string> =>
-  (Object.keys(INPUT_CATEGORY_LABELS) as ReadonlyArray<InputCategory>)
-    .filter((category) => before[category] !== after[category])
-    .map((category) => INPUT_CATEGORY_LABELS[category]);
+const changedInputs = (before: InputCategoryDigests, after: InputCategoryDigests) =>
+  (Object.keys(INPUT_CATEGORY_LABELS) as ReadonlyArray<InputCategory>).flatMap((category) => {
+    const files = Object.keys({ ...before[category], ...after[category] }).filter(
+      (file) => before[category][file] !== after[category][file],
+    );
+    return files.length > 0 ? [{ label: INPUT_CATEGORY_LABELS[category], files }] : [];
+  });
 
 // Pathspecs don't stop git from walking an ignored directory, and on Windows it follows pnpm's
 // junctions in node_modules until MAX_PATH. `--directory` lists one without entering it.
@@ -407,6 +429,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   // macOS counts its file cache as used, so available memory there would
   // starve a large Mac. Elsewhere availableMemory() honors a cgroup limit.
   const platform = yield* HostProcess.Platform;
+  const architecture = yield* HostProcess.Architecture;
   const ci = Option.getOrElse(yield* Config.option(Config.String("CI")), () => "");
   const managed = platform === "win32" && !ci;
   const requestedConcurrency = Option.getOrElse(
@@ -455,20 +478,20 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ) === "1";
   const hashFiles = Effect.fn("checkChanged.hashFiles")(function* (
     fileList: ReadonlyArray<string>,
-    prefix?: Uint8Array,
+    gitRecords: ReadonlyArray<string> = [],
   ) {
-    const hash = NodeCrypto.createHash("sha256");
-    if (prefix) hash.update(prefix);
-    for (const file of fileList) {
-      hash.update(`\0${file}\0`);
+    const digests: Record<string, string> = {};
+    for (const [index, file] of fileList.entries()) {
+      const hash = NodeCrypto.createHash("sha256").update(`${gitRecords[index] ?? ""}\0`);
       // Untracked nested repositories are listed as directories.
       const info = yield* Effect.option(fs.stat(inRoot(file)));
       if (Option.isSome(info) && info.value.type === "File") {
         const bytes = yield* fs.readFile(inRoot(file));
         hash.update(`${bytes.length}\0`).update(bytes);
       }
+      digests[file] = hash.digest("hex");
     }
-    return hash.digest("hex");
+    return digests;
   });
   const inputSnapshot = Effect.gen(function* () {
     const flags = ["--no-renames", "--no-ext-diff", "--no-textconv", base, "--"];
@@ -477,6 +500,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     const records = raw.toString().split("\0");
     const trailing = records.pop();
     const paths = records.filter((_, i) => i % 2);
+    const gitRecords = records.filter((_, i) => i % 2 === 0);
     const regular =
       /^:(?:100644|100755|000000) (?:100644|100755|000000) [a-f0-9]+ [a-f0-9]+ [AMD]$/;
     // Links, submodules, unmerged records and non-UTF8 paths still need the full patch.
@@ -485,11 +509,21 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       records.length % 2 !== 0 ||
       records.some((value, i) => (i % 2 ? value.includes("\uFFFD") : !regular.test(value)));
     const tracked = needsPatch
-      ? yield* hashFiles(yield* changedFiles, yield* git(root, ["diff", "--binary", ...flags]))
-      : yield* hashFiles(paths, raw);
+      ? {
+          ...(yield* hashFiles(yield* changedFiles)),
+          "(git diff)": NodeCrypto.hash("sha256", yield* git(root, ["diff", "--binary", ...flags])),
+        }
+      : yield* hashFiles(paths, gitRecords);
     const ignored = yield* ignoredCheckInputs(root);
+    // Git lists a nested repository by its folder alone.
+    const untracked = [...(yield* untrackedFiles)];
+    for (const folder of untracked.filter((file) => file.endsWith("/"))) {
+      const nested = ["--cached", "--others", "--exclude-standard"];
+      const listed = yield* Effect.option(gitPaths(inRoot(folder), "ls-files", nested));
+      untracked.push(...Option.getOrElse(listed, () => []).map((file) => `${folder}${file}`));
+    }
     const byCategory = {
-      untracked: [...(yield* untrackedFiles)],
+      untracked,
       generated: [] as Array<string>,
       declarations: [] as Array<string>,
       env: [] as Array<string>,
@@ -508,10 +542,13 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     const keyHash = NodeCrypto.createHash("sha256");
     // CI changes test behavior (vite.config.ts rejects .only under CI).
     keyHash.update(
-      `${process.version}\0${base}\0${ci}\0${allowUpstreamAllowlistRefresh ? "1" : ""}\0${input.noTests ? "no-tests" : ""}\0`,
+      `${process.version}\0${platform}\0${architecture}\0${base}\0${ci}\0${allowUpstreamAllowlistRefresh ? "1" : ""}\0${input.noTests ? "no-tests" : ""}\0`,
     );
     for (const category of Object.keys(INPUT_CATEGORY_LABELS) as ReadonlyArray<InputCategory>) {
-      keyHash.update(`${category}:${categories[category]}\0`);
+      keyHash.update(`${category}\0`);
+      for (const [file, digest] of Object.entries(categories[category])) {
+        keyHash.update(`${file}\0${digest}\0`);
+      }
     }
     return { key: keyHash.digest("hex"), categories };
   });
@@ -527,6 +564,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     yield* Console.log("  cache: hit");
     return true;
   }
+  // Listed again after the snapshot, so a file added in between is either checked or seen as a change.
+  files = yield* listChangedFiles;
 
   // Output is piped, so keep the colors a terminal would get.
   const env = process.stdout.isTTY ? { FORCE_COLOR: "1" } : {};
@@ -568,6 +607,11 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       }),
     ).pipe(Effect.catch((error) => Effect.succeed({ ok: false, output: error.message })));
   const command = (name: string, args: ReadonlyArray<string>) => ({ name, run: vp(args) });
+  const testStep = (
+    name: string,
+    args: ReadonlyArray<string>,
+    testFiles: ReadonlyArray<string>,
+  ): Step<never> => ({ ...command(name, args), serial: true, testFiles });
 
   // Format changed files before taking the cache baseline and building the check plan so any
   // concurrent edit during formatting is still checked by every step before caching.
@@ -598,6 +642,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
 
   const present = yield* Effect.filter(files, (file) => fs.exists(inRoot(file)));
   const code = present.filter((file) => CODE.test(file));
+  const knownFailures =
+    platform === "win32" && !input.noTests && (yield* fs.exists(inRoot(KNOWN_FAILURES_PATH)))
+      ? yield* readKnownFailures(yield* fs.readFileString(inRoot(KNOWN_FAILURES_PATH)))
+      : undefined;
   const packages = readWorkspace();
   const { affected, outputs } = decide(files, packages, false);
 
@@ -633,8 +681,38 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   // It reads files other than the ones beside it, so no changed file selects it.
   if (affected.includes("t3")) tests.add("apps/server/src/provider/AgentContextBudget.test.ts");
   const { vitestTests, nodeTests } = splitTests(tests, platform);
-  const serverTests = vitestTests.filter((file) => file.startsWith("apps/server/"));
-  const otherTests = vitestTests.filter((file) => !file.startsWith("apps/server/"));
+  const isListed = (file: string) => knownFailures?.some((entry) => entry.file === file) ?? false;
+  const unlistedTests = vitestTests.filter((file) => !isListed(file));
+  const serverTests = unlistedTests.filter((file) => file.startsWith("apps/server/"));
+  const otherTests = unlistedTests.filter((file) => !file.startsWith("apps/server/"));
+  // Without --allowOnly=false, a leftover `.only` switches off the tests beside it in both runs.
+  const run = "test run --allowOnly=false --reporter=default --reporter=./scripts/lib/";
+  const testRun = (reporter: string, ...args: ReadonlyArray<string>) =>
+    `${run}${reporter}.ts`.split(" ").concat(args);
+  const listNotes: Array<string> = [];
+  // The two runs of a file use opposite patterns, so every test is in exactly one of them. The
+  // first must pass like any other. Only the second one's reporter knows the list.
+  const listedSteps = vitestTests.filter(isListed).flatMap((file): Array<Step<never>> => {
+    const names = (knownFailures ?? []).filter((entry) => entry.file === file);
+    const listed = `(?:${names.map(({ test }) => escapeRegExp(test)).join("|")})$`;
+    const known = testStep(
+      `known failures (${file})`,
+      testRun("known-failures-reporter", file, "-t", `^${listed}`),
+      [file],
+    );
+    const noted = Effect.map(known.run, (result) => {
+      listNotes.push(...(result.output.match(/^Known failure.*/gm) ?? []));
+      return result;
+    });
+    return [
+      testStep(
+        `test (${file} without its known failures)`,
+        testRun("picked-files-reporter", file, "-t", `^(?!${listed})`),
+        [file],
+      ),
+      { ...known, run: noted },
+    ];
+  });
 
   // React Compiler coverage compiles every client source file, so run only the
   // changed files' cases, in one extra step: a -t filter in the main test step
@@ -679,15 +757,32 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
 
   // A version bump can leave a patch unused, causing pnpm to reject the install
   // with ERR_PNPM_UNUSED_PATCH. Check it here as Release Smoke does in CI.
+  const changesInstall = Effect.fnUntraced(function* (manifest: string) {
+    const before = yield* git(root, ["show", `${base}:${manifest}`]).pipe(
+      Effect.flatMap((stdout) => decodeManifest(stdout.toString())),
+      Effect.option,
+    );
+    const after = yield* fs
+      .readFileString(inRoot(manifest))
+      .pipe(Effect.flatMap(decodeManifest), Effect.option);
+    if (Option.isNone(before) || Option.isNone(after)) return true;
+    return Object.keys({ ...before.value, ...after.value }).some(
+      (key) =>
+        (INSTALL_FIELD.test(key) || PNPM_FIELDS.has(key)) &&
+        !NodeUtil.isDeepStrictEqual(before.value[key], after.value[key]),
+    );
+  });
+  const manifests = files.filter((file) => path.basename(file) === "package.json");
+  const installFiles = yield* Effect.filter(manifests, changesInstall);
   const runPatchCheck = files.some(
     (file) =>
+      installFiles.includes(file) ||
       file === "pnpm-workspace.yaml" ||
       file === "pnpm-lock.yaml" ||
       file === ".pnpmfile.cjs" ||
       file.startsWith("patches/") ||
       file.startsWith("apps/mobile/deps/") ||
-      file.startsWith("apps/web/deps/") ||
-      path.basename(file) === "package.json",
+      file.startsWith("apps/web/deps/"),
   );
 
   // Resolve without the lockfile in a temp copy to preserve the working tree and lockfile.
@@ -904,40 +999,38 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     // Repeats only the server test files that failed or whose inputs changed since they passed here.
     ...(!input.noTests && serverTests.length > 0
       ? [
-          {
-            ...command(`server test (${serverTests.length} files)`, [
-              "run",
-              "test:cached",
-              ...serverTests,
-            ]),
-            serial: true,
-            missingReport: testReport([], serverTests),
-          },
+          testStep(
+            `server test (${serverTests.length} files)`,
+            ["run", "test:cached", ...serverTests],
+            serverTests,
+          ),
         ]
       : []),
     // From the repo root, the root vite.config.ts hands each file to its package's config.
     ...(!input.noTests && otherTests.length > 0
       ? [
-          {
-            ...command(`test (${otherTests.length} files)`, [
-              "test",
-              "run",
-              "--passWithNoTests",
-              ...otherTests,
-            ]),
-            serial: true,
-          },
+          testStep(
+            `test (${otherTests.length} files)`,
+            knownFailures
+              ? testRun("picked-files-reporter", ...otherTests)
+              : ["test", "run", "--passWithNoTests", ...otherTests],
+            otherTests,
+          ),
         ]
       : []),
+    ...listedSteps,
     ...(!input.noTests && nodeTests.length > 0
       ? [
-          command(`node --test (${nodeTests.length} files)`, [
-            "exec",
-            "node",
-            "--test",
-            "--test-timeout=60000",
-            ...nodeTests,
-          ]),
+          {
+            ...command(`node --test (${nodeTests.length} files)`, [
+              "exec",
+              "node",
+              "--test",
+              "--test-timeout=60000",
+              ...nodeTests,
+            ]),
+            testFiles: nodeTests,
+          },
         ]
       : []),
     ...(compilerApps.length > 0
@@ -994,21 +1087,32 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   if (input.noTests) {
     summary.push('  tests skipped (--no-tests): run focused vp test run <file> -t "<name>"');
   }
-  if (!runPatchCheck) summary.push("  unused patch check skipped: no dependency files changed");
+  for (const note of listNotes) summary.push(`  ${note}`);
+  if (!runPatchCheck)
+    summary.push("  unused patch check skipped: nothing that decides what gets installed changed");
   if (!runKnip) summary.push("  knip skipped: no code or manifest changed");
   if (platform === "win32") {
     if (runKnip) summary.push("  knip (unused code): not run here, needs more than 8 GB");
   }
   yield* Console.log(`\n${summary.join("\n")}`);
 
-  if (results.some((result) => result.outcome !== "pass")) return false;
-  // Recompute after a passing run so edits made during it are never cached as passing.
+  const passed = results.every((result) => result.outcome === "pass");
   const after = yield* inputSnapshot;
-  if (after.key !== snapshot.key) {
-    const changed = changedInputCategories(snapshot.categories, after.categories);
-    yield* Console.log(`  pass not cached: ${changed.join(", ")} changed during the run`);
-    return true;
+  const changed = changedInputs(snapshot.categories, after.categories);
+  if (changed.length > 0) {
+    // The astro check step creates these in a new checkout, and Git ignores them.
+    const createdByAstro = (file: string) =>
+      affected.includes("@t3tools/marketing") &&
+      file.startsWith("apps/marketing/.astro/") &&
+      !Object.values(snapshot.categories).some((before) => file in before);
+    const edited = changed.some(({ files }) => files.some((file) => !createdByAstro(file)));
+    const names = changed.map(({ label, files }) => `${label} (${files.join(", ")})`).join(", ");
+    yield* Console.log(
+      `  ${edited ? "FAIL: this result covers no single version" : "pass not cached"}: ${names} changed during the run`,
+    );
+    return passed && !edited;
   }
+  if (!passed) return false;
   // Write then rename, so a concurrent run never reads half a file.
   const temp = `${cachePath}.${process.pid}`;
   const cachedOk = yield* Effect.gen(function* () {
