@@ -1004,6 +1004,7 @@ interface StagePackageJson {
   readonly packageManager: string;
   readonly description: string;
   readonly license: string;
+  readonly homepage?: string;
   readonly author: string;
   readonly main: string;
   readonly build: Record<string, unknown>;
@@ -2946,14 +2947,15 @@ export function resolveDesktopAuthor(): string {
   return JEONGU_BRAND.productName;
 }
 
-export function resolveDesktopPackageMetadata(): Pick<
-  StagePackageJson,
-  "description" | "license" | "author"
-> {
+export function resolveDesktopPackageMetadata(
+  platform: typeof BuildPlatform.Type,
+): Pick<StagePackageJson, "description" | "license" | "homepage" | "author"> {
   return {
     description:
       "JeonGu is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
     license: "MIT",
+    // electron-builder refuses to build a .deb without a homepage.
+    ...(platform === "linux" ? { homepage: "https://t3.codes" } : {}),
     author: resolveDesktopAuthor(),
   };
 }
@@ -4253,7 +4255,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     ...(macWebAuthn ? { t3codeWebAuthn: macWebAuthn } : {}),
     private: true,
     packageManager: rootPackageJson.packageManager,
-    ...resolveDesktopPackageMetadata(),
+    ...resolveDesktopPackageMetadata(options.platform),
     main: "apps/desktop/dist-electron/boot.cjs",
     build: yield* createBuildConfig(
       options.platform,

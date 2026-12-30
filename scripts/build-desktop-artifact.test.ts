@@ -358,9 +358,12 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
 
         assert.equal(resolveDesktopStagePackageName(), "jeongu");
         assert.equal(resolveDesktopAuthor(), "JeonGu");
-        const packageMetadata = resolveDesktopPackageMetadata();
-        assert.equal(packageMetadata.author, "JeonGu");
-        assert.notMatch(JSON.stringify(packageMetadata), /T3 Tools|t3\.codes/);
+        for (const platform of ["win", "mac", "linux"] as const) {
+          assert.equal(resolveDesktopPackageMetadata(platform).author, "JeonGu");
+        }
+        assert.notProperty(resolveDesktopPackageMetadata("win"), "homepage");
+        assert.notProperty(resolveDesktopPackageMetadata("mac"), "homepage");
+        assert.isNotEmpty(resolveDesktopPackageMetadata("linux").homepage);
 
         const webOverrides = resolveWebIconOverrides("jeongu", "apps/server/dist/client");
         assert.equal(webOverrides.length, 6);
