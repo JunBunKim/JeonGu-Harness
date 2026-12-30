@@ -6,6 +6,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { EnvironmentId, ProjectId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
+import { JEONGU_BRAND } from "@t3tools/shared/jeonguBrand";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { type CatalogModel, findCatalogModel } from "@t3tools/shared/usageLimits";
 import * as Context from "effect/Context";
@@ -242,7 +243,7 @@ export const layerUncheckedForTest = Layer.succeed(DispatchPolicyReader, {
   read: Effect.succeed({ kind: "Unconfigured" as const }),
 });
 
-const RESET = "run `t3 dispatch-policy reset` in an owner terminal";
+const RESET = `run \`${JEONGU_BRAND.cliName} dispatch-policy reset\` in an owner terminal`;
 
 /** Why nothing may run in `state`, or undefined when work may proceed. */
 export const refusalOf = (state: DispatchPolicyState): string | undefined => {

@@ -1,3 +1,4 @@
+import { JEONGU_BRAND } from "@t3tools/shared/jeonguBrand";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -116,7 +117,7 @@ const preflightCommand = Command.make("preflight", {
           ? encodeJson({ passed: true, checked: "everyday server", ...result })
           : [
               `Passed: JeonGu ${result.serverVersion} (process ${result.pid}, port ${result.port}) is the qualified build, leaves submodules out, answers only this computer, and none of its ${result.processCount} processes holds a Git credential.`,
-              "This checked the everyday server only, not any repository's Git settings or nested repositories. To open a repository you do not trust, use `t3 security open <path>`.",
+              `This checked the everyday server only, not any repository's Git settings or nested repositories. To open a repository you do not trust, use \`${JEONGU_BRAND.cliName} security open <path>\`.`,
             ].join("\n"),
       );
     }),

@@ -510,7 +510,7 @@ describe("t3 usage", () => {
         reviews: undefined,
         policyNotices: 1,
       });
-      assert.include((yield* TestConsole.logLines).at(-1), "t3 dispatch-policy reset");
+      assert.include((yield* TestConsole.logLines).at(-1), "jeongu dispatch-policy reset");
       yield* runCli(["dispatch-policy", "reset", "--base-dir", baseDir]).pipe(
         Effect.provideService(HostProcess.Environment, {}),
       );

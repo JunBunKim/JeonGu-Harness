@@ -72,7 +72,10 @@ describe("t3 dispatch-policy reset", () => {
             yield* fileSystem.remove(policyPath);
             // The refused reset left the latch.
             assert.strictEqual(yield* kind, "MissingAfterConfigured");
-            assert.include(yield* refusal(baseDir, AGENT_SHELL), "agent");
+            assert.include(
+              yield* refusal(baseDir, AGENT_SHELL),
+              "Ask the owner to run `jeongu dispatch-policy reset`",
+            );
             assert.strictEqual(yield* kind, "MissingAfterConfigured");
             yield* reset(baseDir, env);
             assert.strictEqual(yield* kind, "Unconfigured");

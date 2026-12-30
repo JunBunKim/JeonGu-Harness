@@ -9,9 +9,12 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as TestConsole from "effect/testing/TestConsole";
 
+import { runCliWith } from "../binCli.ts";
 import * as ServerConfig from "../config.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as WindowsTcpListeners from "../process/windowsTcpListeners.ts";
@@ -60,11 +63,12 @@ const makeHome = Effect.fnUntraced(function* (options: { readonly program?: stri
 
   let tailscale: TailscaleAnswer = "missing";
   const probes: Array<ChildProcess.StandardCommand> = [];
+  const withHomeTailscale = withTailscale(
+    () => tailscale,
+    (command) => probes.push(command),
+  );
   const preflight = runSecurityPreflight().pipe(
-    withTailscale(
-      () => tailscale,
-      (command) => probes.push(command),
-    ),
+    withHomeTailscale,
     Effect.provideService(ServerConfig.ServerConfig, config),
     Effect.provide(ManagedPolicy.layerTest()),
   );
@@ -76,6 +80,13 @@ const makeHome = Effect.fnUntraced(function* (options: { readonly program?: stri
     receiptPath,
     writeJson,
     preflight,
+    /** What `security preflight` prints for this home. */
+    printed: runCliWith(["security", "preflight", "--base-dir", config.baseDir]).pipe(
+      withHomeTailscale,
+      Effect.andThen(TestConsole.logLines),
+      Effect.map((lines) => lines.join("\n")),
+      Effect.provide(Layer.merge(FetchHttpClient.layer, Layer.fresh(TestConsole.layer))),
+    ),
     probes,
     setTailscale: (answer: TailscaleAnswer) => {
       tailscale = answer;
@@ -99,13 +110,24 @@ const makeHome = Effect.fnUntraced(function* (options: { readonly program?: stri
 
 it.live("passes a safe server, and refuses each unsafe setting, record and receipt", () =>
   Effect.gen(function* () {
-    const { fs, config, program, receipt, receiptPath, writeJson, preflight, refusal, start } =
-      yield* makeHome();
+    const {
+      fs,
+      config,
+      program,
+      receipt,
+      receiptPath,
+      writeJson,
+      preflight,
+      printed,
+      refusal,
+      start,
+    } = yield* makeHome();
     assert.include(yield* refusal, "No JeonGu server is running");
     const server = yield* start();
     const passed = yield* preflight;
     assert.deepInclude(passed, server);
     assert.isAtLeast(passed.processCount, 1);
+    assert.include(yield* printed, "use `jeongu security open <path>`");
 
     /** Refusals with one file changed, which is then put back. */
     const refuses = Effect.fnUntraced(function* (
@@ -157,9 +179,9 @@ it.live("passes a safe server, and refuses each unsafe setting, record and recei
       ],
     ]);
     yield* refuses(receiptPath, [
-      ["{", "No passed build qualification"],
+      ["{", "Run `jeongu security qualify` first."],
       [{ worktreeSkipVerified: false }, "No passed build qualification"],
-      [{ artifactPath: `${program}.old` }, "The qualified build is"],
+      [{ artifactPath: `${program}.old` }, "Run `jeongu security qualify` with the build you use."],
       [{ artifactSha256: receipt.artifactSha256.replace(/^./, "x") }, "qualification: artifact."],
       [{ fixtureDigest: "older" }, "qualification: fixture."],
     ]);

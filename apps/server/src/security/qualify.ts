@@ -15,6 +15,7 @@ import type { WorktreeSetupSnapshot } from "@t3tools/contracts/worktreeSetup";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { waitForHttpReady } from "@t3tools/shared/httpReadiness";
+import { JEONGU_BRAND } from "@t3tools/shared/jeonguBrand";
 import * as NetService from "@t3tools/shared/Net";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import { normalizeFileMetadataPath } from "@t3tools/shared/path";
@@ -109,7 +110,7 @@ export class QualificationMissingError extends Schema.TaggedError<QualificationM
   { path: Schema.String, cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return `No passed build qualification could be read at ${this.path}. Run \`t3 security qualify\` first.`;
+    return `No passed build qualification could be read at ${this.path}. Run \`${JEONGU_BRAND.cliName} security qualify\` first.`;
   }
 }
 
