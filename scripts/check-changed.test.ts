@@ -209,7 +209,6 @@ function launcherFixture() {
     "scripts/check-changed.ts",
     "scripts/check-changed-command.ts",
     "scripts/lib/cached-tests.ts",
-    "scripts/lib/known-failures.ts",
     "scripts/lib/windows-workload.ts",
     "scripts/lib/workload-memory.ts",
     "scripts/readiness.ts",
@@ -466,98 +465,6 @@ it("--compact omits passing step output, shows failing diagnostics, preserves ex
   expect(cached.status, cached.stdout + cached.stderr).toBe(0);
   expect(cached.stdout).toContain("Nothing changed since the last passing run.");
   expect(cached.stdout).toContain("  cache: hit");
-});
-
-it("turns a run of listed tests into a pass only when each fails with its listed error", () => {
-  const root = NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-known-")));
-  const write = (file: string, content: string) =>
-    NodeFS.writeFileSync(NodePath.join(root, file), content);
-  try {
-    NodeFS.cpSync(NodePath.join(import.meta.dirname, "lib"), NodePath.join(root, "scripts/lib"), {
-      recursive: true,
-      filter: (path) => !path.endsWith(".test.ts"),
-    });
-    write("package.json", JSON.stringify({ type: "module" }));
-    NodeFS.mkdirSync(NodePath.join(root, "node_modules"));
-    for (const name of ["effect", "vite-plus"]) {
-      NodeFS.symlinkSync(
-        NodeFS.realpathSync(NodePath.join(import.meta.dirname, "node_modules", name)),
-        NodePath.join(root, "node_modules", name),
-        "junction",
-      );
-    }
-    write(
-      "a.test.ts",
-      `import { afterAll, it } from "vite-plus/test";
-       const kind = process.env.KIND;
-       const type = kind === "other type" ? kind : "timeout";
-       if (kind === "hook") afterAll(() => { throw new Error("hook"); });
-       it("listed", () => {
-         if (kind === "killed") process.kill(process.pid, "SIGKILL");
-         if (kind === "passes") return;
-         throw Object.assign(new Error("refused"), { type });
-       });
-       it.each([1, 2])("twice", () => { throw Object.assign(new Error("refused"), { type }); });
-       it("not listed", () => { throw new Error("must not run"); });`,
-    );
-    write("node_modules/b.test.ts", "export {};");
-    const error = [
-      "Error: refused",
-      "{",
-      "  constructor: 'Function<Error>',",
-      "  toString: 'Function<toString>',",
-      "  type: 'timeout'",
-      "}",
-      'at throw Object.assign(new Error("refused"), { type });',
-    ];
-    const vp = "node_modules/vite-plus/bin/vp";
-    const run = (kind: string, reporter: string, ...args: ReadonlyArray<string>) =>
-      NodeChildProcess.spawnSync(
-        process.execPath,
-        [vp, "test", "run", `--reporter=./scripts/lib/${reporter}.ts`, ...args],
-        { cwd: root, encoding: "utf8", env: { ...env, CI: "1", KIND: kind } },
-      );
-    const list = (test: string) =>
-      write(
-        "scripts/known-failures.windows.json",
-        JSON.stringify([{ file: "a.test.ts", test, why: "Windows", error }]),
-      );
-    const listed = (kind: string, ...args: ReadonlyArray<string>) =>
-      run(kind, "known-failures-reporter", "a.test.ts", "-t", "^(?:listed)$", ...args);
-
-    list("listed");
-    const met = listed("as listed");
-    expect(met.status, met.stdout + met.stderr).toBe(0);
-    expect(met.stdout).toContain("Known failures met in a.test.ts: 1");
-    for (const [kind, problem, ...args] of [
-      ["other type", "failed with another error than listed: a.test.ts > listed"],
-      ["passes", "passed, so take it off"],
-      ["hook", "failed outside its tests: a.test.ts"],
-      ["killed", "gave no result: a.test.ts > listed"],
-      ["as listed", 'Vitest ended it as "interrupted"', "--bail=1"],
-    ] as const) {
-      const result = listed(kind, ...args);
-      expect(result.status, kind).toBe(1);
-      expect(result.stdout + result.stderr).toContain(problem);
-    }
-    const files = ["node_modules/b.test.ts", "a.test.ts"];
-    const leftOut = run("", "picked-files-reporter", ...files, "-t", "^$");
-    expect(leftOut.status).toBe(1);
-    expect(leftOut.stderr).toContain("was stopped): node_modules/b.test.ts");
-    for (const [test, problem] of [
-      ["renamed", "listed, but 0 tests have this name: a.test.ts > renamed"],
-      ["twice", "listed, but 2 tests have this name: a.test.ts > twice"],
-    ] as const) {
-      list(test);
-      for (const reporter of ["picked-files-reporter", "known-failures-reporter"]) {
-        const result = run("as listed", reporter, "a.test.ts", "-t", `^${test}$`);
-        expect(result.status, reporter).toBe(1);
-        expect(result.stderr).toContain(problem);
-      }
-    }
-  } finally {
-    NodeFS.rmSync(root, { recursive: true, force: true });
-  }
 });
 
 it("fails React Compiler coverage when the -t filter ran no test", () => {

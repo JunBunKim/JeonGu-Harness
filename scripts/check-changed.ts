@@ -24,8 +24,7 @@
 // run's summary.
 //
 // On Windows the check step runs in batches, and the summary names knip as not
-// run instead of failing on it. The tests in known-failures.windows.json run by
-// themselves there, and each must fail with its listed error.
+// run instead of failing on it.
 import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
 import * as NodeUtil from "node:util";
@@ -60,7 +59,6 @@ import {
 } from "../oxlint-plugin-t3code/allowlistMonotonic.ts";
 import { vitePlusCommand } from "./check-changed-command.ts";
 import { testReportHeader } from "./lib/cached-tests.ts";
-import { KNOWN_FAILURES_PATH, readKnownFailures } from "./lib/known-failures.ts";
 import { enterWorkload } from "./lib/windows-workload.ts";
 import { INSTALL_FIELD } from "./readiness.ts";
 
@@ -642,10 +640,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
 
   const present = yield* Effect.filter(files, (file) => fs.exists(inRoot(file)));
   const code = present.filter((file) => CODE.test(file));
-  const knownFailures =
-    platform === "win32" && !input.noTests && (yield* fs.exists(inRoot(KNOWN_FAILURES_PATH)))
-      ? yield* readKnownFailures(yield* fs.readFileString(inRoot(KNOWN_FAILURES_PATH)))
-      : undefined;
   const packages = readWorkspace();
   const { affected, outputs } = decide(files, packages, false);
 
@@ -681,38 +675,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   // It reads files other than the ones beside it, so no changed file selects it.
   if (affected.includes("t3")) tests.add("apps/server/src/provider/AgentContextBudget.test.ts");
   const { vitestTests, nodeTests } = splitTests(tests, platform);
-  const isListed = (file: string) => knownFailures?.some((entry) => entry.file === file) ?? false;
-  const unlistedTests = vitestTests.filter((file) => !isListed(file));
-  const serverTests = unlistedTests.filter((file) => file.startsWith("apps/server/"));
-  const otherTests = unlistedTests.filter((file) => !file.startsWith("apps/server/"));
-  // Without --allowOnly=false, a leftover `.only` switches off the tests beside it in both runs.
-  const run = "test run --allowOnly=false --reporter=default --reporter=./scripts/lib/";
-  const testRun = (reporter: string, ...args: ReadonlyArray<string>) =>
-    `${run}${reporter}.ts`.split(" ").concat(args);
-  const listNotes: Array<string> = [];
-  // The two runs of a file use opposite patterns, so every test is in exactly one of them. The
-  // first must pass like any other. Only the second one's reporter knows the list.
-  const listedSteps = vitestTests.filter(isListed).flatMap((file): Array<Step<never>> => {
-    const names = (knownFailures ?? []).filter((entry) => entry.file === file);
-    const listed = `(?:${names.map(({ test }) => escapeRegExp(test)).join("|")})$`;
-    const known = testStep(
-      `known failures (${file})`,
-      testRun("known-failures-reporter", file, "-t", `^${listed}`),
-      [file],
-    );
-    const noted = Effect.map(known.run, (result) => {
-      listNotes.push(...(result.output.match(/^Known failure.*/gm) ?? []));
-      return result;
-    });
-    return [
-      testStep(
-        `test (${file} without its known failures)`,
-        testRun("picked-files-reporter", file, "-t", `^(?!${listed})`),
-        [file],
-      ),
-      { ...known, run: noted },
-    ];
-  });
+  const serverTests = vitestTests.filter((file) => file.startsWith("apps/server/"));
+  const otherTests = vitestTests.filter((file) => !file.startsWith("apps/server/"));
 
   // React Compiler coverage compiles every client source file, so run only the
   // changed files' cases, in one extra step: a -t filter in the main test step
@@ -1011,14 +975,11 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       ? [
           testStep(
             `test (${otherTests.length} files)`,
-            knownFailures
-              ? testRun("picked-files-reporter", ...otherTests)
-              : ["test", "run", "--passWithNoTests", ...otherTests],
+            ["test", "run", "--passWithNoTests", ...otherTests],
             otherTests,
           ),
         ]
       : []),
-    ...listedSteps,
     ...(!input.noTests && nodeTests.length > 0
       ? [
           {
@@ -1087,7 +1048,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   if (input.noTests) {
     summary.push('  tests skipped (--no-tests): run focused vp test run <file> -t "<name>"');
   }
-  for (const note of listNotes) summary.push(`  ${note}`);
   if (!runPatchCheck)
     summary.push("  unused patch check skipped: nothing that decides what gets installed changed");
   if (!runKnip) summary.push("  knip skipped: no code or manifest changed");

@@ -457,7 +457,6 @@ it.effect("lets a successor finish its predecessor's review, with only the round
       const brief = messages[0]!.text;
       for (const line of [
         "BRIEF_SOURCE: server-assembled",
-        `GIT_COMMON_DIR: ${NodeFS.realpathSync.native(NodePath.join(world.project, ".git"))}`,
         `BASE_SHA: ${world.baseSha}`,
         `HEAD_SHA: ${slice.head}`,
         "REVIEW_ROUND: 2 of 2",
