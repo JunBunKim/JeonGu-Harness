@@ -1,13 +1,12 @@
 // Whether a version may land. Its latest verdict has to be an acceptance, in a review this server set
-// up, of work that started from `main` or from another version that may land. An exact copy of an
-// accepted change and a merge Git makes by itself count too, if what they start from may land.
+// up, of work that started from `main` or from another version that may land. A merge of such
+// versions that Git makes by itself may land too.
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { taskPrompt } from "../mcp/delegatedTaskModes.ts";
 import {
   execGitRo,
   gitCommonDirOf,
@@ -19,13 +18,6 @@ import { isSamePath } from "./reviewTransfer.ts";
 
 /** A landing that depends on more commits than this is refused. */
 const MAX_COMMITS = 200;
-/**
- * How many reviewed changes, and how many commits and like changes, are searched for what a copy was
- * copied from. What is left out can only mean a refusal.
- */
-const MAX_REVIEWED_CHANGES = 2_000;
-const MAX_COPY_SEARCH = 50;
-
 export class LandingGitError extends Schema.TaggedError<LandingGitError>()("LandingGitError", {
   command: Schema.String,
   exitCode: Schema.Number,
@@ -49,73 +41,45 @@ export interface LandingBlocker {
   readonly reason: Refusal;
 }
 
+const NONE = "no accepted review" satisfies Refusal;
+
 /** An answer on one version, given at some moment between the two times. */
 interface Review {
-  /** What the reviewed change starts from. For a copy, where it starts there, if it is all there. */
-  readonly base: string | undefined;
+  readonly base: string;
   readonly verdict: "ACCEPT" | Refusal;
   readonly startedAt: string;
   readonly endedAt: string;
 }
 
-/** What one way to land starts from, all of which has to be able to land too, or why it is closed. */
-type Way = Refusal | ReadonlyArray<string>;
+/** What a commit starts from, which has to be able to land as well, or why it may not land. */
+type Judgement =
+  | Refusal
+  | { readonly starts: ReadonlyArray<string>; readonly acceptedSince?: string | undefined };
 
 /** Reviews can overlap, so the latest verdict is any that no other review began after. */
-function wayOfReviews(reviews: ReadonlyArray<Review>): Way {
-  if (reviews.length === 0) return "no accepted review";
+function judge(reviews: ReadonlyArray<Review>): Judgement {
   const latest = reviews.filter(
     ({ endedAt }) => !reviews.some(({ startedAt }) => startedAt > endedAt),
   );
-  const verdicts = new Set(latest.map(({ verdict }) => verdict));
+  const [first] = latest;
+  const isMixed = new Set(latest.map(({ verdict }) => verdict === "ACCEPT")).size > 1;
   // None is latest when the clock was set back and a review seems to have ended before it began.
-  if (latest.length === 0 || (verdicts.has("ACCEPT") && verdicts.size > 1))
-    return "verdicts in no clear order";
-  const bases: Array<string> = [];
-  for (const { verdict, base } of latest) {
-    if (verdict !== "ACCEPT") return verdict;
-    if (base === undefined) return "no accepted review";
-    bases.push(base);
-  }
-  return bases;
-}
-
-/** What keeps `tip` from landing by the way with the least in it. Empty when one way is open. */
-function decide(
-  tip: string,
-  waysOf: ReadonlyMap<string, ReadonlyArray<Way>>,
-): ReadonlyArray<LandingBlocker> {
-  const decided = new Map<string, ReadonlyArray<LandingBlocker>>();
-  const visit = (commit: string): ReadonlyArray<LandingBlocker> => {
-    const before = decided.get(commit);
-    if (before !== undefined) return before;
-    // A commit that came back to itself would be in its own way.
-    decided.set(commit, [{ commit, reason: "no accepted review" }]);
-    const kept = waysOf
-      .get(commit)!
-      .map((way) =>
-        typeof way === "string" ? [{ commit, reason: way }] : [...new Set(way.flatMap(visit))],
-      );
-    const least = kept.toSorted((left, right) => left.length - right.length)[0]!;
-    decided.set(commit, least);
-    return least;
+  if (first === undefined || isMixed) return "verdicts in no clear order";
+  if (first.verdict !== "ACCEPT") return first.verdict;
+  return {
+    starts: latest.map(({ base }) => base),
+    acceptedSince: latest.map(({ startedAt }) => startedAt).toSorted()[0],
   };
-  return visit(tip);
 }
 
 /**
- * The tasks that started a thread, by a call of the server's own tool. Only that tool writes a review
- * brief. What a client starts is stamped as the user's, and later tasks hold what someone typed.
- * CROSS JOIN fixes the order: left to choose, SQLite reads the brief behind every stored task.
+ * Every answer given on one version. There is no limit, because a missed refusal would let it land.
+ * Only a call of the server's own tool writes a review brief, into the task that starts a thread.
+ * What a client starts is stamped as the user's, and later tasks hold what someone typed.
  */
-const STARTED_TASKS = `orchestration_v2_projection_subagents AS first
-    CROSS JOIN orchestration_v2_projection_threads AS child ON child.thread_id = first.child_thread_id
-      AND json_extract(child.payload_json, '$.forkedFrom.nodeId') = first.subagent_id
-      AND first.origin = 'app_owned' AND json_extract(first.payload_json, '$.createdBy') = 'agent'`;
-
-/** Every answer given on one version. There is no limit, because a missed refusal would let it land. */
 const readAnswers = Effect.fn("LandingCoverage.readAnswers")(function* (version: string) {
   const sql = yield* SqlClient.SqlClient;
+  // CROSS JOIN fixes the order: left to choose, SQLite reads the brief behind every stored task.
   return yield* sql<{
     readonly brief: string;
     readonly answer: string | null;
@@ -130,53 +94,35 @@ const readAnswers = Effect.fn("LandingCoverage.readAnswers")(function* (version:
         AND COALESCE(json_extract(task.payload_json, '$.outstandingWork.state'), 'completed')
           = 'completed' AS isWhole,
       COALESCE(task.started_at, '') AS startedAt, COALESCE(task.completed_at, '9') AS endedAt
-    FROM ${sql.literal(STARTED_TASKS)}
+    FROM orchestration_v2_projection_subagents AS first
+    CROSS JOIN orchestration_v2_projection_threads AS child ON child.thread_id = first.child_thread_id
+      AND json_extract(child.payload_json, '$.forkedFrom.nodeId') = first.subagent_id
     CROSS JOIN orchestration_v2_projection_subagents AS task
       ON task.child_thread_id = child.thread_id AND task.origin = 'app_owned'
-    WHERE instr(json_extract(first.payload_json, '$.prompt'), ${`HEAD_SHA: ${version}`}) > 0
+    WHERE first.origin = 'app_owned' AND json_extract(first.payload_json, '$.createdBy') = 'agent'
+      AND instr(json_extract(first.payload_json, '$.prompt'), ${`HEAD_SHA: ${version}`}) > 0
   `;
-}, NodeSqliteClient.readOnly);
-
-/** Where the server's header begins: at the start, or after the role that opens a review task. */
-const HEADER_STARTS = [1, taskPrompt({ role: "review", task: "" }).length + 1];
-
-/** The newest reviewed changes, as `head base`. They only suggest what a copy was copied from. */
-const readReviewedChanges = Effect.fn("LandingCoverage.readReviewedChanges")(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  const prompt = sql`json_extract(first.payload_json, '$.prompt')`;
-  // A review of a proposal has no WORKTREE line, so only Git reviews count towards the limit.
-  const rows = yield* sql<{ readonly brief: string }>`
-    SELECT ${prompt} AS brief
-    FROM ${sql.literal(STARTED_TASKS)}
-    WHERE instr(${prompt}, char(10) || 'WORKTREE: ') > 0
-      AND instr(${prompt}, 'BRIEF_SOURCE: server-assembled' || char(10))
-        IN (${HEADER_STARTS[0]}, ${HEADER_STARTS[1]})
-    ORDER BY first.started_at DESC LIMIT ${MAX_REVIEWED_CHANGES}
-  `;
-  return rows.flatMap(({ brief }) => {
-    const change = readServerReviewBrief(brief);
-    return change === undefined ? [] : [`${change.headSha} ${change.baseSha}`];
-  });
 }, NodeSqliteClient.readOnly);
 
 /**
- * When the last review ended whose record is gone, or nothing. Deleting the thread that asked for a
- * review takes the brief and the answer with it. What is left does not say which repository it was
- * in, so it counts for every one.
+ * Until when a review may have been deleted, or "". No acceptance that began by then counts, because
+ * what is left does not say which version or repository the review was of.
  */
 const readDeletedUntil = Effect.fn("LandingCoverage.readDeletedUntil")(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const rows = yield* sql<{ readonly endedAt: string | null }>`
-    SELECT MAX(COALESCE(
-      (SELECT MAX(turn.completed_at) FROM orchestration_v2_projection_provider_turns AS turn
-        WHERE turn.thread_id = child.thread_id), child.deleted_at)) AS endedAt
-    FROM orchestration_v2_projection_threads AS child
-    WHERE child.deleted_at IS NOT NULL AND child.thread_id LIKE 'thread:delegated-task:%'
-      AND COALESCE(json_extract(child.payload_json, '$.lineage.delegatedRole'), 'review') = 'review'
-      AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_subagents AS task
-        WHERE task.child_thread_id = child.thread_id)
+  // Records only go while the asker is marked, and only a finished clean-up can lose that mark.
+  const rows = yield* sql<{ readonly until: string | null }>`
+    SELECT MAX(COALESCE(asker.deleted_at, reviewer.updated_at)) AS until
+    FROM orchestration_v2_projection_threads AS reviewer
+    LEFT JOIN orchestration_v2_projection_threads AS asker
+      ON asker.thread_id = json_extract(reviewer.payload_json, '$.lineage.parentThreadId')
+    LEFT JOIN orchestration_v2_projection_subagents AS first
+      ON first.subagent_id = json_extract(reviewer.payload_json, '$.forkedFrom.nodeId')
+    WHERE reviewer.thread_id LIKE 'thread:delegated-task:%'
+      AND COALESCE(json_extract(reviewer.payload_json, '$.lineage.delegatedRole'), 'review') = 'review'
+      AND (asker.deleted_at IS NOT NULL OR first.subagent_id IS NULL)
   `;
-  return rows[0]?.endedAt ?? "";
+  return rows[0]?.until ?? "";
 }, NodeSqliteClient.readOnly);
 
 const git = Effect.fn("LandingCoverage.git")(function* (
@@ -203,36 +149,17 @@ const borrowObjects = Effect.fn("LandingCoverage.borrowObjects")(function* (repo
   return folder;
 });
 
-/** Whether Git ends up with exactly this tree, which names every byte, path and mode in it. */
+/** Whether Git merges these two into exactly this tree, which names every byte, path and mode. */
 const mergesTo = Effect.fn("LandingCoverage.mergesTo")(function* (
   folder: string,
   tree: string,
-  args: ReadonlyArray<string>,
+  parents: ReadonlyArray<string>,
 ) {
-  const { code, stdout, stderr } = yield* execGitRo(folder, [
-    "merge-tree",
-    "--write-tree",
-    ...args,
-  ]);
+  const args = ["merge-tree", "--write-tree", ...parents];
+  const { code, stdout, stderr } = yield* execGitRo(folder, args);
   // A conflict also exits with 1, but only after it names a tree.
   if (code === 0 || (code === 1 && stdout !== "")) return code === 0 && stdout.trimEnd() === tree;
   return yield* new LandingGitError({ command: "merge-tree", exitCode: code, cause: stderr });
-});
-
-/** The paths that each `head base` in this repository touches. */
-const pathsOf = Effect.fn("LandingCoverage.pathsOf")(function* (
-  folder: string,
-  changes: ReadonlyArray<string>,
-) {
-  const format = ["-r", "--no-renames", "--name-status", "--format=%x00%H %P"];
-  const input = `${changes.join("\n")}\n`;
-  const listed = yield* git(folder, ["diff-tree", "--stdin", ...format], input);
-  return new Map(
-    listed.split("\0").map((entry) => {
-      const [change = "", paths = ""] = entry.trimEnd().split("\n\n");
-      return [change, paths];
-    }),
-  );
 });
 
 /**
@@ -253,7 +180,6 @@ export const findLandingBlockers = Effect.fn("LandingCoverage.findBlockers")(fun
   const tip = yield* resolve(input.tipSha);
 
   const here = (yield* gitCommonDirOf(input.repo)) ?? "";
-  const deletedUntil = yield* readDeletedUntil();
   const exists = (file: string) => fs.exists(file).pipe(Effect.orElseSucceed(() => false));
 
   const readReviews = Effect.fn("LandingCoverage.readReviews")(function* (version: string) {
@@ -273,72 +199,46 @@ export const findLandingBlockers = Effect.fn("LandingCoverage.findBlockers")(fun
       if (given === "ACCEPT" && !isReviewedHere) continue;
       // A refusal counts unless it is known to be of another repository, which then still exists.
       if (!isReviewedHere && repository !== null && (yield* exists(repository))) continue;
-      const isDoubtful = given === "ACCEPT" && startedAt <= deletedUntil;
-      const verdict = isDoubtful ? "a deleted review" : (given ?? "no accepted review");
+      const verdict = given ?? NONE;
       reviews.push({ base: brief.baseSha, verdict, startedAt, endedAt });
     }
     return reviews;
   });
 
-  const reviewedPaths = yield* Effect.cached(
-    Effect.flatMap(readReviewedChanges(), (changes) => pathsOf(folder, changes)),
-  );
-  // What a commit starts from is added while the loop below runs, and so visited too.
-  const needed = new Set([tip]);
-
-  const refused = (reason: Refusal): ReadonlyArray<Way> => [reason];
-  const readWays = Effect.fn("LandingCoverage.readWays")(function* (commit: string) {
-    if (needed.size > MAX_COMMITS) return refused("too much to check");
-    if (yield* isAncestorCommit(folder, commit, main)) return [[]];
-    const own = yield* readReviews(commit);
-    if (own.length > 0) return [wayOfReviews(own)];
-
-    const format = ["--first-parent", "--no-commit-header", "--format=%T %ct %P"];
-    const range = [`--max-count=${MAX_COPY_SEARCH}`, commit, `^${main}`];
-    const listed = yield* git(folder, ["rev-list", ...format, ...range]);
-    const line = listed.split("\n").map((entry) => entry.split(" "));
-    const [tree = "", committedAt, ...parents] = line[0]!;
-    // The deleted review may have refused this very commit, unless it ended before there was one.
-    if (Number(committedAt) * 1_000 <= Date.parse(deletedUntil)) return refused("a deleted review");
-    if (parents.length > 1)
-      return parents.length === 2 && (yield* mergesTo(folder, tree, parents))
-        ? [parents]
-        : refused("not the merge Git makes");
-
-    const starts: Array<string> = [];
-    for (const [, , ...from] of line) {
-      if (from.length !== 1) break;
-      starts.push(...from);
+  const judgeCommit = Effect.fn("LandingCoverage.judgeCommit")(function* (commit: string) {
+    if (yield* isAncestorCommit(folder, commit, main)) return { starts: [] };
+    const reviews = yield* readReviews(commit);
+    if (reviews.length > 0) {
+      const judged = judge(reviews);
+      if (typeof judged === "string") return judged;
+      // Only an earlier commit is a start, or two reviews could each rest on the other.
+      const range = ["--max-count=1", ...judged.starts, `^${commit}^@`];
+      return (yield* git(folder, ["rev-list", ...range])) === "" ? judged : NONE;
     }
-    const paths = yield* pathsOf(
-      folder,
-      starts.map((start) => `${commit} ${start}`),
-    );
-    const reviewed = [...(yield* reviewedPaths)];
-    const alike = starts.flatMap((start) =>
-      reviewed
-        .filter(([, touched]) => touched === paths.get(`${commit} ${start}`))
-        .map(([change]) => [start, ...change.split(" ")]),
-    );
-    const ways: Array<Way> = [];
-    for (const [start = "", head = "", from = ""] of alike.slice(0, MAX_COPY_SEARCH)) {
-      const replay = ["-Xno-renames", `--merge-base=${from}`, start, head];
-      if (!(yield* mergesTo(folder, tree, replay))) continue;
-      const reviews = yield* readReviews(head);
-      ways.push(
-        wayOfReviews(
-          reviews.map((review) => ({ ...review, base: review.base === from ? start : undefined })),
-        ),
-      );
-    }
-    return ways.length > 0 ? ways : refused("no accepted review");
+    const format = ["--max-count=1", "--no-commit-header", "--format=%T %P"];
+    const listed = yield* git(folder, ["rev-list", ...format, commit]);
+    const [tree = "", ...parents] = listed.split(" ");
+    if (parents.length < 2) return NONE;
+    const isClean = parents.length === 2 && (yield* mergesTo(folder, tree, parents));
+    return isClean ? { starts: parents } : ("not the merge Git makes" as const);
   });
 
-  const waysOf = new Map<string, ReadonlyArray<Way>>();
+  const blockers: Array<LandingBlocker> = [];
+  const accepted = new Map<string, string>();
+  // What a commit starts from is added while the loop runs, and so visited too.
+  const needed = new Set([tip]);
   for (const commit of needed) {
-    const ways = yield* readWays(commit);
-    waysOf.set(commit, ways);
-    for (const way of ways) if (typeof way !== "string") for (const start of way) needed.add(start);
+    const judged: Judgement =
+      needed.size > MAX_COMMITS ? "too much to check" : yield* judgeCommit(commit);
+    if (typeof judged === "string") blockers.push({ commit, reason: judged });
+    else {
+      if (judged.acceptedSince !== undefined) accepted.set(commit, judged.acceptedSince);
+      for (const start of judged.starts) needed.add(start);
+    }
   }
-  return decide(tip, waysOf);
+  // Read after every verdict, so a refusal that was deleted before its version was read shows here.
+  const deletedUntil = yield* readDeletedUntil();
+  for (const [commit, since] of accepted)
+    if (since <= deletedUntil) blockers.push({ commit, reason: "a deleted review" });
+  return blockers;
 }, Effect.scoped);
