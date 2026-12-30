@@ -564,8 +564,10 @@ function spawnGitRo(
 
 export const execGitRo = (cwd: string, args: ReadonlyArray<string>, input = "") =>
   Effect.flatMap(HostProcess.Platform, (platform) => {
-    const unset = unsetInheritedRepositoryEnv(process.env, platform);
-    return spawnGitRo({ ...process.env, ...unset, GIT_OPTIONAL_LOCKS: "0" }, cwd, args, input);
+    const env = { ...process.env, ...unsetInheritedRepositoryEnv(process.env, platform) };
+    // A graft file gives commits other parents.
+    const own = { GIT_GRAFT_FILE: undefined, GIT_OPTIONAL_LOCKS: "0" };
+    return spawnGitRo({ ...env, ...own }, cwd, args, input);
   });
 
 /** The folder that every work copy of a repository shares, or null when nothing can tell. */

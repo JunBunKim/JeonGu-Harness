@@ -268,6 +268,8 @@ describe("assembleGitReviewBrief", () => {
           const hookGit = NodePath.join(hook.repoDir, ".git");
           vi.stubEnv("GIT_DIR", hookGit);
           vi.stubEnv("GIT_OBJECT_DIRECTORY", NodePath.join(hookGit, "objects"));
+          NodeFS.writeFileSync(NodePath.join(hookGit, "graft"), `${fx.headSha}\n`);
+          vi.stubEnv("GIT_GRAFT_FILE", NodePath.join(hookGit, "graft"));
           const inHook = yield* assembleGitReviewBrief(input, [fx.root]).pipe(
             withEnv({}),
             Effect.ensuring(

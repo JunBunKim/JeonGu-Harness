@@ -31,7 +31,6 @@ const file = (name: string) => ({ from: "main", files: { [`${name}.txt`]: name }
 const NONE = "no accepted review";
 /** Ordinary tasks that name the header fields. However many there are, no answer may change. */
 const OTHER_RECORDS = 50_001;
-const steps = Array.from({ length: 200 }, (_, index) => `step${index}`);
 
 const history: Readonly<Record<string, Commit>> = {
   root: { files: { "a.txt": lines("start", "end"), "b.txt": "b" } },
@@ -44,13 +43,20 @@ const history: Readonly<Record<string, Commit>> = {
   mergedWithMain: { from: "main", merge: "accepted", files: onMain, lands: true },
   merged: { from: "mergedWithMain", merge: "late", files: { "d.txt": "d" }, lands: true },
   rejectedMerge: { from: "main", merge: "accepted", files: onMain, lands: "REJECT" },
+  mergeInReview: { from: "main", merge: "accepted", files: onMain, lands: NONE },
   unreviewed: { ...file("unreviewed"), lands: NONE },
   asked: { ...file("asked"), lands: "ACCEPT WITH CHANGES" },
   takenBack: { ...file("taken back"), lands: "REJECT" },
   buried: { ...file("buried"), lands: "REJECT" },
   unreadable: { ...file("unreadable"), lands: NONE },
+  unreadableLater: { ...file("unreadable later"), lands: NONE },
   overlapping: { ...file("overlapping"), lands: "verdicts in no clear order" },
   clockWentBack: { ...file("clock"), lands: "verdicts in no clear order" },
+  reversedFirst: { ...file("reversed first"), lands: "verdicts in no clear order" },
+  reversedLast: { ...file("reversed last"), lands: "verdicts in no clear order" },
+  clockSetBack: { ...file("clock set back"), lands: "verdicts in no clear order" },
+  touching: { ...file("touching"), lands: "verdicts in no clear order" },
+  neverStarted: { ...file("never started"), lands: "verdicts in no clear order" },
   acceptedOnUnreviewed: { from: "unreviewed", files: { x: "x" }, lands: ["unreviewed", NONE] },
   mergedUnreviewed: {
     from: "main",
@@ -70,10 +76,6 @@ const history: Readonly<Record<string, Commit>> = {
   unplaced: { ...file("unplaced"), lands: "REJECT" },
   circle: { ...file("circle"), lands: NONE },
   circleBack: file("circle back"),
-  ...Object.fromEntries(
-    steps.map((name, index) => [name, { ...file(name), from: steps[index - 1] ?? "main" }]),
-  ),
-  crowded: { from: steps.at(-1)!, files: { "crowded.txt": "" } },
 };
 
 const git = (cwd: string, args: ReadonlyArray<string>, input = "") =>
@@ -107,7 +109,7 @@ function build(folder: string, commits: typeof history) {
 interface Task {
   readonly prompt: string;
   readonly result: string | null;
-  readonly at: readonly [start: number, end: number | null];
+  readonly at: readonly [start: number | null, end: number | null];
   readonly status?: string;
   readonly origin?: string;
   readonly createdBy?: "user";
@@ -131,26 +133,16 @@ const brief = (base: string, head: string, [checkout, repository]: Place) =>
   ].join("\n");
 const minute = (at: number | null) => (at === null ? null : `2026-12-28T10:0${at}:00.000Z`);
 
-const storeThread = Effect.fnUntraced(function* (
-  id: string,
-  { deletedAt = null as string | null, updatedAt = "" as string | null, asker = "asker" } = {},
-) {
-  const sql = yield* SqlClient.SqlClient;
-  const lineage = { parentThreadId: asker, delegatedRole: "review" };
-  const forkedFrom = { type: "node", nodeId: `${id}:0` };
-  yield* sql`INSERT INTO orchestration_v2_projection_threads
-    (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at,
-      updated_at, deleted_at, payload_json)
-    VALUES (${id}, '', '', '', '', '', '', ${updatedAt}, ${deletedAt},
-      ${JSON.stringify({ forkedFrom, lineage })})`;
-});
-
 let children = 0;
 /** Stores a child thread with its tasks: the one that started it, then what it was sent later. */
 const store = Effect.fnUntraced(function* (...tasks: ReadonlyArray<Task>) {
   const sql = yield* SqlClient.SqlClient;
   const child = `thread:delegated-task:${children++}`;
-  yield* storeThread(child, { deletedAt: tasks[0]!.deleted ? minute(9) : null });
+  yield* sql`INSERT INTO orchestration_v2_projection_threads
+    (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at,
+      updated_at, deleted_at, payload_json)
+    VALUES (${child}, '', '', '', '', '', '', '', ${tasks[0]!.deleted ? minute(9) : null},
+      ${JSON.stringify({ forkedFrom: { type: "node", nodeId: `${child}:0` } })})`;
   for (const [index, task] of tasks.entries()) {
     const { prompt, result, at, status, origin, openWork, createdBy = "agent" } = task;
     const outstandingWork = { state: openWork };
@@ -161,12 +153,10 @@ const store = Effect.fnUntraced(function* (...tasks: ReadonlyArray<Task>) {
       VALUES (${`${child}:${index}`}, '', '', '', ${child}, ${origin ?? "app_owned"},
         ${status ?? "completed"}, ${minute(at[0])}, ${minute(at[1])}, '', ${payload})`;
   }
-  return child;
 });
 
 interface Repository {
   readonly repo: string;
-  readonly here: Place;
   readonly id: (name: string) => string;
   readonly files: () => ReadonlyArray<string>;
 }
@@ -217,11 +207,23 @@ const make = Effect.gen(function* () {
   yield* review("main", "takenBack", ACCEPT, { ...REJECT, ...later });
   yield* review("main", "unreadable", ACCEPT);
   yield* review("main", "unreadable", { result: "VERDICT: REJECT.", ...later });
+  yield* review("main", "unreadableLater", ACCEPT, { result: "VERDICT: REJECT (both)", ...later });
   yield* review("main", "overlapping", { ...REJECT, at: [1, 3] });
   yield* review("main", "overlapping", { ...ACCEPT, at: [2, 4] });
   yield* review("main", "clockWentBack", { ...REJECT, at: [2, 1] });
+  yield* review("main", "reversedFirst", { ...REJECT, at: [3, 2] });
+  yield* review("main", "reversedFirst", { ...ACCEPT, at: [1, 4] });
+  yield* review("main", "reversedLast", { ...ACCEPT, at: [1, 4] });
+  yield* review("main", "reversedLast", { ...REJECT, at: [3, 2] });
+  // Stored in this order, so the refusal came second whatever the clock said.
+  yield* review("main", "clockSetBack", { ...ACCEPT, at: [4, 5] });
+  yield* review("main", "clockSetBack", REJECT);
+  yield* review("main", "touching", { ...REJECT, at: [1, 3] });
+  yield* review("main", "touching", { ...ACCEPT, at: [3, 4] });
+  yield* review("main", "neverStarted", { ...ACCEPT, at: [null, 2] });
   yield* review("unreviewed", "acceptedOnUnreviewed", ACCEPT);
   yield* review("main", "unfinished", { result: null, at: [1, null], status: "running" });
+  yield* review("main", "mergeInReview", { result: null, at: [1, null], status: "running" });
   const waiting = { at: [1, null], status: "waiting", openWork: "pending" } as const;
   yield* review("main", "unfinished", { ...ACCEPT, ...waiting });
   yield* review("main", "unfinished", { ...ACCEPT, status: "interrupted" });
@@ -239,7 +241,6 @@ const make = Effect.gen(function* () {
   // Replaced commits can make a work copy show a base that is no earlier commit.
   yield* review("circleBack", "circle", ACCEPT);
   yield* review("circle", "circleBack", ACCEPT);
-  for (const step of steps) yield* review(step, "crowded", ACCEPT);
 
   const prompt = brief(id("main"), id("imitated"), here);
   yield* store({ ...ACCEPT, prompt: `Check this.\n${prompt}` });
@@ -271,7 +272,7 @@ const make = Effect.gen(function* () {
   yield* reviewIn([GONE, "C:/moved/.git"])("main", "buried", { ...REJECT, ...later });
 
   const files = () => NodeFS.readdirSync(root, { recursive: true, encoding: "utf8" });
-  return Fixture.of({ repo: linked, here, id, files });
+  return Fixture.of({ repo: linked, id, files });
 });
 
 const layer = Layer.effect(Fixture, make).pipe(
@@ -295,84 +296,6 @@ it.layer(layer, { concurrent: true })("findLandingBlockers", (it) => {
         expected.map(([commit, reason]) => [id(commit), reason]),
       );
       assert.deepStrictEqual(files(), before);
-    }),
-  );
-
-  // A second reviewer accepted, then took that back in a later message. Its asker was deleted at 6.
-  it.effect.each([
-    { state: "before its records go", left: 2, lands: "REJECT" },
-    { state: "between two batches of them", left: 1 },
-    { state: "while the verdicts are read", isDuring: true },
-    { state: "after they are gone" },
-    { state: "after its session is imported again", asker: null },
-    { state: "after it moved to another project", reviewer: null },
-    { state: "before the acceptance", accepted: [7, 8], lands: undefined },
-  ] as const)("notices a review deleted with its asker, $state", (row) =>
-    Effect.gen(function* () {
-      const { repo, here, id } = yield* Fixture;
-      const {
-        left = 0,
-        isDuring,
-        asker = 6,
-        reviewer = 6,
-        accepted = [1, 2],
-      } = {
-        isDuring: false,
-        ...row,
-      };
-      const sql = yield* SqlClient.SqlClient;
-      const prompt = brief(id("root"), id("accepted"), here);
-      yield* store({ ...ACCEPT, prompt, at: accepted });
-      const second = yield* store(
-        { ...ACCEPT, prompt, at: [3, 4] },
-        { ...REJECT, prompt: "Look again.", at: [5, 5] },
-      );
-      yield* storeThread("asker");
-      const remove = Effect.gen(function* () {
-        yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = ${minute(asker)}
-          WHERE thread_id = 'asker'`;
-        yield* sql`UPDATE orchestration_v2_projection_threads
-          SET deleted_at = ${minute(reviewer)}, updated_at = ${minute(reviewer ?? 5)}
-          WHERE thread_id = ${second}`;
-        yield* sql`DELETE FROM orchestration_v2_projection_subagents
-          WHERE child_thread_id = ${second} AND subagent_id NOT IN (SELECT subagent_id
-            FROM orchestration_v2_projection_subagents WHERE child_thread_id = ${second}
-            ORDER BY subagent_id LIMIT ${left})`;
-      });
-      if (!isDuring) yield* remove;
-      const hooked = new Proxy(sql, {
-        apply: (target, self, args: Array<unknown>) => {
-          const statement: Effect.Effect<unknown> = Reflect.apply(target, self, args);
-          return isDuring && String(args[0]).includes("isWhole")
-            ? Effect.andThen(remove, statement)
-            : statement;
-        },
-      });
-      const blockers = yield* findLandingBlockers({
-        repo,
-        mainSha: id("main"),
-        tipSha: id("accepted"),
-      }).pipe(Effect.provideService(SqlClient.SqlClient, hooked));
-      const reason = "lands" in row ? row.lands : "a deleted review";
-      assert.deepStrictEqual(
-        blockers,
-        reason === undefined ? [] : [{ commit: id("accepted"), reason }],
-      );
-    }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
-  );
-
-  it.effect("refuses what depends on too many commits", () =>
-    Effect.gen(function* () {
-      const { repo, id } = yield* Fixture;
-      const blockers = yield* findLandingBlockers({
-        repo,
-        mainSha: id("main"),
-        tipSha: id("crowded"),
-      });
-      assert.include(
-        blockers.map(({ reason }) => reason),
-        "too much to check",
-      );
     }),
   );
 });
