@@ -72,7 +72,7 @@ function makeFixture() {
     });
   const archive = (stamp: string, extra: Record<string, string | boolean | undefined> = {}) =>
     invoke({ ...dirs, ArchiveOnly: true, RunStamp: stamp, ...extra });
-  const rollback = (dir: string, stamp: string) =>
+  const rollback = (dir: string, stamp: string, extra: Record<string, boolean> = {}) =>
     invoke({
       Rollback: dir,
       ProfileDir: p("profile"),
@@ -80,16 +80,24 @@ function makeFixture() {
       InstallDir: p("install"),
       ArchiveRoot: p("archive"),
       RunStamp: stamp,
+      ...extra,
     });
-  const seedBkp = (name: string, createdUtc: string, body: string) => {
+  const seedBkp = (
+    name: string,
+    createdUtc: string,
+    body: string,
+    relativePaths = ["userdata/settings.json"],
+  ) => {
     const dir = p(`backups/${name}`);
     const hash = writeFile(NodePath.join(dir, "userdata/settings.json"), body);
     const mf = {
       schema: "jeongu-update/backup-manifest@1",
       createdUtc,
-      files: [
-        { relativePath: "userdata/settings.json", bytes: Buffer.byteLength(body), sha256: hash },
-      ],
+      files: relativePaths.map((relativePath) => ({
+        relativePath,
+        bytes: Buffer.byteLength(body),
+        sha256: hash,
+      })),
     };
     writeFile(NodePath.join(dir, "MANIFEST.json"), JSON.stringify(mf));
     return dir;
@@ -368,30 +376,129 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
       }
     });
 
-    it("backs up and rolls back hidden files inside the profile", () => {
+    it("backs up projects/ but rollback restores only the rest of the profile", () => {
       const fx = makeFixture();
-      try {
-        const hiddenPath = fx.p("profile/projects/demo/.git");
-        const hiddenHash = writeFile(hiddenPath, "gitdir: ../real.git\n");
-        const attrib = NodeChildProcess.spawnSync("attrib.exe", ["+h", hiddenPath], {
+      const setHidden = (filePath: string, flag: "+h" | "-h") => {
+        const res = NodeChildProcess.spawnSync("attrib.exe", [flag, filePath], {
           encoding: "utf8",
         });
-        expect(attrib.status, `${attrib.stdout}${attrib.stderr}`).toBe(0);
+        expect(res.status, `${res.stdout}${res.stderr}`).toBe(0);
+      };
+      const editHidden = (filePath: string, content: string) => {
+        setHidden(filePath, "-h");
+        writeFile(filePath, content);
+        setHidden(filePath, "+h");
+      };
+      try {
+        const gitPath = fx.p("profile/projects/demo/.git");
+        const markerPath = fx.p("profile/userdata/.marker");
+        const hashes: Record<string, string> = {
+          "projects/demo/.git": writeFile(gitPath, "gitdir: ../real.git\n"),
+          "projects/demo/notes.md": writeFile(fx.p("profile/projects/demo/notes.md"), "old notes"),
+          "projects/demo/removed.md": writeFile(fx.p("profile/projects/demo/removed.md"), "old"),
+          "userdata/.marker": writeFile(markerPath, "marker-v1"),
+          "userdata/settings.json": fx.cfgHash,
+          "userdata/statev2.sqlite": fx.dbHash,
+        };
+        setHidden(gitPath, "+h");
+        setHidden(markerPath, "+h");
 
         const upd = fx.update({ RunStamp: "20261230T052000Z" });
         expect(upd.code, upd.output).toBe(0);
-        const bkp = fx.p("backups/jeongu-backup-20261230T052000Z");
-        expect(sha256(NodeFS.readFileSync(NodePath.join(bkp, "projects/demo/.git")))).toBe(
-          hiddenHash,
-        );
+        const bkpRel = "backups/jeongu-backup-20261230T052000Z";
+        const mf = JSON.parse(NodeFS.readFileSync(fx.p(`${bkpRel}/MANIFEST.json`), "utf8"));
+        expect(
+          Object.fromEntries(
+            mf.files.map((f: { relativePath: string; sha256: string }) => [
+              f.relativePath,
+              f.sha256,
+            ]),
+          ),
+        ).toEqual(hashes);
+        for (const [rel, hash] of Object.entries(hashes)) {
+          expect(fx.fileSha(`${bkpRel}/${rel}`)).toBe(hash);
+        }
 
-        NodeChildProcess.spawnSync("attrib.exe", ["-h", hiddenPath]);
-        writeFile(hiddenPath, "gitdir: ../changed.git\n");
-        NodeChildProcess.spawnSync("attrib.exe", ["+h", hiddenPath]);
+        editHidden(gitPath, "gitdir: ../changed.git\n");
+        editHidden(markerPath, "marker-v2");
+        writeFile(fx.p("profile/projects/demo/notes.md"), "new notes");
+        writeFile(fx.p("profile/projects/demo/added.md"), "added");
+        NodeFS.rmSync(fx.p("profile/projects/demo/removed.md"));
+        writeFile(fx.p("outside/keep.md"), "outside");
+        NodeFS.symlinkSync(fx.p("outside"), fx.p("profile/projects/linked"), "junction");
+        const expectProjectsUntouched = () => {
+          const read = (rel: string) =>
+            NodeFS.readFileSync(fx.p(`profile/projects/${rel}`), "utf8");
+          expect(read("demo/.git")).toBe("gitdir: ../changed.git\n");
+          expect(read("demo/notes.md")).toBe("new notes");
+          expect(read("linked/keep.md")).toBe("outside");
+          expect(NodeFS.readdirSync(fx.p("profile/projects")).sort()).toEqual(["demo", "linked"]);
+          expect(NodeFS.readdirSync(fx.p("profile/projects/demo")).sort()).toEqual([
+            ".git",
+            "added.md",
+            "notes.md",
+          ]);
+        };
 
-        const rb = fx.rollback(bkp, "20261230T052500Z");
+        const rb = fx.rollback(fx.p(bkpRel), "20261230T052500Z");
         expect(rb.code, rb.output).toBe(0);
-        expect(fx.fileSha("profile/projects/demo/.git")).toBe(hiddenHash);
+        expectProjectsUntouched();
+        expect(rb.output).toContain("ROLLBACK_FILES=3");
+        expect(rb.output).toContain("ROLLBACK_SKIPPED_PROJECTS=3");
+        expect(fx.fileSha("profile/userdata/.marker")).toBe(hashes["userdata/.marker"]);
+        const preRb = "archive/2026-12-30-jeongu-pre-rollback-20261230T052500Z";
+        expect(fx.exists(`${preRb}/userdata/.marker`)).toBe(true);
+        expect(fx.exists(`${preRb}/projects`)).toBe(false);
+
+        // None of these project entries exist in the backup folder, so checking one would fail.
+        const seeded = fx.seedBkp("jeongu-backup-seeded", "2026-12-29T01:00:00Z", '{"v":0}', [
+          "projects/linked",
+          "PROJECTS\\demo\\notes.md",
+          "./projects/demo/notes.md",
+          "projects./demo/notes.md",
+          "userdata/settings.json",
+        ]);
+        const dry = fx.rollback(seeded, "20261230T052600Z", { WhatIf: true });
+        expect(dry.code, dry.output).toBe(0);
+        expect(dry.output).toContain("DRY_RUN_RESTORE_FILES=1");
+        expect(dry.output).toContain("DRY_RUN_SKIPPED_PROJECTS=4");
+        expect(fx.fileSha("profile/userdata/settings.json")).toBe(fx.cfgHash);
+        expect(NodeFS.readdirSync(fx.p("archive"))).toHaveLength(1);
+        expectProjectsUntouched();
+
+        const seededRb = fx.rollback(seeded, "20261230T052600Z");
+        expect(seededRb.code, seededRb.output).toBe(0);
+        expect(seededRb.output).toContain("ROLLBACK_FILES=1");
+        expect(seededRb.output).toContain("ROLLBACK_SKIPPED_PROJECTS=4");
+        expect(NodeFS.readFileSync(fx.p("profile/userdata/settings.json"), "utf8")).toBe('{"v":0}');
+        expectProjectsUntouched();
+      } finally {
+        NodeFS.rmSync(fx.root, { recursive: true, force: true });
+      }
+    });
+
+    it("refuses rollback manifests that escape through projects/ or hold only projects/", () => {
+      const fx = makeFixture();
+      try {
+        const escaping = fx.seedBkp("jeongu-backup-escape", "2026-12-29T01:00:00Z", '{"v":0}', [
+          "userdata/settings.json",
+          "projects/../userdata/settings.json",
+        ]);
+        const escaped = fx.rollback(escaping, "20261230T053000Z");
+        expect(escaped.code).not.toBe(0);
+        expect(escaped.output).toMatch(/unsafe relativePath/i);
+
+        const only = fx.seedBkp("jeongu-backup-only", "2026-12-29T02:00:00Z", '{"v":0}', [
+          "projects/demo/notes.md",
+        ]);
+        for (const extra of [{}, { WhatIf: true }]) {
+          const res = fx.rollback(only, "20261230T053100Z", extra);
+          expect(res.code).not.toBe(0);
+          expect(res.output).toMatch(/no restorable files outside projects/i);
+          expect(res.output).not.toContain("ROLLBACK_OK=True");
+        }
+        expect(fx.fileSha("profile/userdata/settings.json")).toBe(fx.cfgHash);
+        expect(NodeFS.readdirSync(fx.p("archive"))).toEqual([]);
       } finally {
         NodeFS.rmSync(fx.root, { recursive: true, force: true });
       }

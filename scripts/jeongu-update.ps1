@@ -270,17 +270,20 @@ if ($PSCmdlet.ParameterSetName -eq 'Rollback') {
     if (-not (Test-Path -LiteralPath $mfPath -PathType Leaf)) { Stop-Fail "Backup MANIFEST.json not found: $mfPath" }
     $mf = Get-Content -LiteralPath $mfPath -Raw | ConvertFrom-Json
     if (-not $mf.PSObject.Properties['files'] -or @($mf.files).Count -eq 0) { Stop-Fail "Backup manifest has no files: $mfPath" }
-    $verified = New-Object System.Collections.Generic.List[object]
+    $verified = New-Object System.Collections.Generic.List[object]; $skippedProjects = 0
     foreach ($e in @($mf.files)) {
         $rel = [string]$e.relativePath
         if (-not $rel -or $rel.StartsWith('/') -or $rel.StartsWith('\') -or ($rel -match '(^|[\\/])\.\.([\\/]|$)') -or ($rel -match '^[A-Za-z]:')) { Stop-Fail "Unsafe relativePath in manifest: $rel" }
         $src = Join-Path $Rollback ($rel.Replace('/', '\')); $dst = Join-Path $ProfileDir ($rel.Replace('/', '\'))
+        # Windows also resolves './projects' and 'projects.' to the live projects folder, so compare the resolved path too.
+        if (($rel -match '^projects(?:[\\/]|$)') -or (Test-UnderPath $dst (Join-Path $ProfileDir 'projects'))) { $skippedProjects++; continue }
         if (-not (Test-UnderPath $src $Rollback) -or -not (Test-UnderPath $dst $ProfileDir)) { Stop-Fail "Manifest path escapes root: $rel" }
         if (-not (Test-Path -LiteralPath $src -PathType Leaf) -or (Test-Reparse $src) -or (Test-Reparse $dst)) { Stop-Fail "Invalid or missing rollback path: $rel" }
         $sha = Get-Sha256Lower $src
         if ([int64](Get-Item -LiteralPath $src -Force).Length -ne [int64]$e.bytes -or $sha -ine [string]$e.sha256) { Stop-Fail "Backup file SHA-256 mismatch for $rel." }
         $verified.Add([PSCustomObject]@{ Rel = $rel; Src = $src; Dst = $dst; Bytes = [int64]$e.bytes; Sha256 = $sha })
     }
+    if ($verified.Count -eq 0) { Stop-Fail "Backup manifest has no restorable files outside projects/: $mfPath" }
     $toArchive = New-Object System.Collections.Generic.List[string]
     foreach ($v in $verified) {
         if ((Test-Path -LiteralPath $v.Dst -PathType Leaf) -and (-not $toArchive.Contains($v.Rel))) { $toArchive.Add($v.Rel) }
@@ -293,7 +296,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Rollback') {
     }
     $preBatch = Join-Path $ArchiveRoot "$datePrefix-jeongu-pre-rollback-$RunStamp"
     if ($toArchive.Count -gt 0) { Assert-ArchiveReady $ArchiveRoot $preBatch }
-    if ($isDryRun) { Write-Output 'DRY_RUN=True'; Write-Output "DRY_RUN_ROLLBACK_FROM=$Rollback"; Write-Output "DRY_RUN_RESTORE_FILES=$($verified.Count)"; exit 0 }
+    if ($isDryRun) { Write-Output 'DRY_RUN=True'; Write-Output "DRY_RUN_ROLLBACK_FROM=$Rollback"; Write-Output "DRY_RUN_RESTORE_FILES=$($verified.Count)"; Write-Output "DRY_RUN_SKIPPED_PROJECTS=$skippedProjects"; exit 0 }
     if ($toArchive.Count -gt 0) {
         New-Item -ItemType Directory -Path $preBatch | Out-Null
         $archRecs = New-Object System.Collections.Generic.List[object]
@@ -307,7 +310,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Rollback') {
         Write-JsonAtomic (Join-Path $preBatch 'MANIFEST.json') ([ordered]@{ schema = 'jeongu-update/pre-rollback-manifest@1'; createdUtc = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ'); files = $archRecs.ToArray() })
     }
     foreach ($v in $verified) { Copy-Verified $v.Src $v.Dst $v.Sha256 $v.Bytes }
-    Write-Out 'ROLLBACK_OK=True'; Write-Out "ROLLBACK_FILES=$($verified.Count)"
+    Write-Out 'ROLLBACK_OK=True'; Write-Out "ROLLBACK_FILES=$($verified.Count)"; Write-Out "ROLLBACK_SKIPPED_PROJECTS=$skippedProjects"
     if ($script:logReady) { Write-Out "LOG_FILE=$($script:logPath)"; Save-RunLog }
     exit 0
 }
