@@ -2196,7 +2196,7 @@ describe("orchestrator MCP toolkit dispatch policy", () => {
           [child, (yield* agentSend(callTool, child, "agent-after-loss")).runId],
         ] as const) {
           const [error] = (yield* runEnded(threadId, runId)).errors;
-          expect(error?.message).toContain("t3 dispatch-policy reset");
+          expect(error?.message).toContain("jeongu dispatch-policy reset");
         }
         expect(yield* Ref.get(fixture.turns)).toEqual(before);
       }).pipe(Effect.provide(fixture.layer));

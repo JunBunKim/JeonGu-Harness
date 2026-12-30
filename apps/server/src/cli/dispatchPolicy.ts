@@ -1,3 +1,4 @@
+import { JEONGU_BRAND } from "@t3tools/shared/jeonguBrand";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
@@ -42,8 +43,7 @@ const reset = Effect.fn("cli.dispatchPolicy.reset")(
   function* (flags: CliAuthLocationFlags) {
     if (!(yield* inOwnerShell)) {
       return yield* new DispatchPolicyResetError({
-        message:
-          "An agent's shell cannot reset the dispatch policy. Ask the owner to run `t3 dispatch-policy reset` in their own terminal.",
+        message: `An agent's shell cannot reset the dispatch policy. Ask the owner to run \`${JEONGU_BRAND.cliName} dispatch-policy reset\` in their own terminal.`,
       });
     }
     const { stateDir, dbPath } = yield* resolveCliAuthConfig(flags, yield* GlobalFlag.LogLevel, {

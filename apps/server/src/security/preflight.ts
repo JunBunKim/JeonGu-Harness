@@ -1,4 +1,5 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { JEONGU_BRAND } from "@t3tools/shared/jeonguBrand";
 import { tailscaleServeOffArgs, type TailscaleProgram } from "@t3tools/tailscale";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -53,7 +54,7 @@ export const requireQualifiedArtifact = (
     ? Effect.void
     : Effect.fail(
         new SecurityCheckError({
-          detail: `The qualified build is ${receipt.appImagePath ?? receipt.artifactPath}, not ${build.appImagePath ?? build.artifactPath}. Run \`t3 security qualify\` with the build you use.`,
+          detail: `The qualified build is ${receipt.appImagePath ?? receipt.artifactPath}, not ${build.appImagePath ?? build.artifactPath}. Run \`${JEONGU_BRAND.cliName} security qualify\` with the build you use.`,
         }),
       );
 
