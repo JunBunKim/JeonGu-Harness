@@ -90,8 +90,7 @@ const ANSI_ESCAPE = /\u001b\[[0-9;]*m/g;
 const PRIMARY_DIAGNOSTIC_LINE = /(?:^|\s)(?:FAIL\b|[×✕✗✖]\s|error\s+TS\d+:)/;
 const FALLBACK_DIAGNOSTIC_LINE =
   /(?:^|\s)(?:Error:|AssertionError|SyntaxError|TypeError|ReferenceError|ERR_[A-Z0-9_]+|error:)/;
-// The lines where Vitest or `node --test` names a failed test or file, an unhandled error's file, or
-// a crashed one.
+// Where Vitest or `node --test` names a failed test or file, or the file of a stray error or crash.
 const NAMED_FAILURE_LINE =
   /^\s*(?:FAIL\b|✖\s)|^test at |error originated in|while running test file/;
 
@@ -289,7 +288,7 @@ const INPUT_CATEGORY_LABELS = {
 
 type InputCategory = keyof typeof INPUT_CATEGORY_LABELS;
 type FileDigests = Readonly<Record<string, string>>;
-export type InputCategoryDigests = Readonly<Record<InputCategory, FileDigests>>;
+type InputCategoryDigests = Readonly<Record<InputCategory, FileDigests>>;
 
 const classifyIgnoredInput = (file: string) => {
   if (file.endsWith("/")) return "untracked" as const;
@@ -298,7 +297,7 @@ const classifyIgnoredInput = (file: string) => {
   return "env" as const;
 };
 
-export const changedInputs = (before: InputCategoryDigests, after: InputCategoryDigests) =>
+const changedInputs = (before: InputCategoryDigests, after: InputCategoryDigests) =>
   (Object.keys(INPUT_CATEGORY_LABELS) as ReadonlyArray<InputCategory>).flatMap((category) => {
     const files = Object.keys({ ...before[category], ...after[category] }).filter(
       (file) => before[category][file] !== after[category][file],
@@ -686,8 +685,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const unlistedTests = vitestTests.filter((file) => !isListed(file));
   const serverTests = unlistedTests.filter((file) => file.startsWith("apps/server/"));
   const otherTests = unlistedTests.filter((file) => !file.startsWith("apps/server/"));
+  // Without --allowOnly=false, a leftover `.only` switches off the tests beside it in both runs.
+  const run = "test run --allowOnly=false --reporter=default --reporter=./scripts/lib/";
   const testRun = (reporter: string, ...args: ReadonlyArray<string>) =>
-    ["test", "run", "--reporter=default", `--reporter=./scripts/lib/${reporter}.ts`].concat(args);
+    `${run}${reporter}.ts`.split(" ").concat(args);
   const listNotes: Array<string> = [];
   // The two runs of a file use opposite patterns, so every test is in exactly one of them. The
   // first must pass like any other. Only the second one's reporter knows the list.

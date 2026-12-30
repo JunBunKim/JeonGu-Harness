@@ -3,14 +3,11 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
-import * as Effect from "effect/Effect";
 import type { Reporter, SerializedError, TestModule, TestRunEndReason } from "vite-plus/test/node";
 
 import { testReportHeader } from "./cached-tests.ts";
-import { isListedError, KNOWN_FAILURES_PATH, readKnownFailures } from "./known-failures.ts";
-
-const root = NodePath.resolve(import.meta.dirname, "../..");
-const repoPath = (path: string) => NodePath.relative(root, path).replaceAll("\\", "/");
+import { isListedError, KNOWN_FAILURES_PATH } from "./known-failures.ts";
+import { list, repoPath, root, silentProblems } from "./picked-files-reporter.ts";
 
 // The home folder can hold the others, so it comes last.
 const folders = [
@@ -85,28 +82,20 @@ export default class KnownFailuresReporter implements Reporter {
     unhandled: ReadonlyArray<SerializedError>,
     reason: TestRunEndReason,
   ) {
-    const list = await Effect.runPromise(
-      readKnownFailures(NodeFS.readFileSync(NodePath.join(root, KNOWN_FAILURES_PATH), "utf8")),
-    );
-    const problems = unhandled.map(({ message }) => [`error outside its tests: ${message}`]);
+    const problems = await silentProblems(modules);
+    problems.push(...unhandled.map(({ message }) => `error outside its tests: ${message}`));
     const others: Array<object> = [];
     let met = 0;
     for (const module of modules) {
       const file = repoPath(module.moduleId);
       for (const suite of [module, ...module.children.allSuites()]) {
         for (const error of suite.errors())
-          problems.push([`failed outside its tests: ${file}`, ...describeError(error, file)]);
+          problems.push(`failed outside its tests: ${file}`, ...describeError(error, file));
       }
-      const entries = new Map(list.flatMap((e) => (e.file === file ? [[e.test, e] as const] : [])));
-      const tests = [...module.children.allTests()];
-      for (const test of entries.keys()) {
-        if (!tests.some(({ fullName }) => fullName === test))
-          problems.push([`listed, but no longer in the file: ${file} > ${test}`]);
-      }
-      for (const test of tests) {
+      for (const test of module.children.allTests()) {
         const { state, errors } = test.result();
         const name = `${file} > ${test.fullName}`;
-        const entry = entries.get(test.fullName);
+        const entry = list.find((each) => each.file === file && each.test === test.fullName);
         if (state === "skipped") {
           if (entry) console.log(`Known failure not met, it skipped itself: ${name}`);
           continue;
@@ -114,30 +103,20 @@ export default class KnownFailuresReporter implements Reporter {
         const error = (errors ?? []).flatMap((each) => describeError(each, file));
         if (state === "failed" && entry && isListedError(entry.error, error)) met += 1;
         else if (state === "failed") {
-          problems.push([`failed with another error than listed: ${name}`]);
+          problems.push(`failed with another error than listed: ${name}`);
           others.push({ file, test: test.fullName, error, why: entry?.why ?? "" });
         } else if (state === "passed")
-          problems.push([`passed, so take it off ${KNOWN_FAILURES_PATH}: ${name}`]);
-        else problems.push([`gave no result: ${name}`]);
+          problems.push(`passed, so take it off ${KNOWN_FAILURES_PATH}: ${name}`);
+        else problems.push(`gave no result: ${name}`);
       }
       console.log(`Known failures met in ${file}: ${met}`);
     }
     // Known failures make a finished run "failed". One whose tests all skipped themselves is "passed".
     if (reason !== (met > 0 ? "failed" : "passed"))
-      problems.push([`the run did not finish, Vitest ended it as "${reason}"`]);
-    if (problems.length === 0 && modules.length > 0) {
-      process.exitCode = undefined;
-      return;
-    }
-    process.exitCode = 1;
-    console.error(
-      [
-        testReportHeader,
-        ...problems.map((problem) => `  ${problem.join("\n    ")}`),
-        ...(others.length > 0
-          ? ["Those failures, as the list writes them:", JSON.stringify(others, null, 2)]
-          : []),
-      ].join("\n"),
-    );
+      problems.push(`the run did not finish, Vitest ended it as "${reason}"`);
+    process.exitCode = problems.length === 0 ? undefined : 1;
+    if (problems.length > 0) console.error([testReportHeader, ...problems].join("\n  "));
+    if (others.length > 0)
+      console.error(`Those failures, as the list writes them:\n${JSON.stringify(others, null, 2)}`);
   }
 }

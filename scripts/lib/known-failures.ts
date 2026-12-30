@@ -12,7 +12,14 @@ const KnownFailure = Schema.Struct({
   why: Schema.NonEmptyString,
 });
 
-const decodeList = Schema.decodeEffect(Schema.fromJsonString(Schema.Array(KnownFailure)));
+const List = Schema.Array(KnownFailure).check(
+  Schema.makeFilter((list) => {
+    const keys = list.map(({ file, test }) => `${file} > ${test}`);
+    const twice = keys.find((key, index) => keys.indexOf(key) !== index);
+    return twice && `it lists this test twice: ${twice}`;
+  }),
+);
+const decodeList = Schema.decodeEffect(Schema.fromJsonString(List));
 
 export const readKnownFailures = (text: string) =>
   decodeList(text).pipe(
@@ -37,4 +44,4 @@ export const isListedError = (listed: ReadonlyArray<string>, actual: ReadonlyArr
       .split(/(\{\{\w+\}\})/)
       .map((part) => placeholders[part] ?? RegExp.escape(part))
       .join("")}$`,
-  ).test(actual.join("\n"));
+  ).test(actual.join("\n")) && actual.length > 0;

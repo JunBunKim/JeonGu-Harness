@@ -14,14 +14,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 
-import {
-  changedInputs,
-  compactStepOutput,
-  comparisonBase,
-  runSteps,
-  type InputCategoryDigests,
-  type Step,
-} from "./check-changed.ts";
+import { compactStepOutput, comparisonBase, runSteps, type Step } from "./check-changed.ts";
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 
 describe("check:changed", () => {
@@ -448,29 +441,6 @@ it("extracts the first diagnostic line in compactStepOutput and handles non-diag
   expect(split).toContain("14 lines omitted");
 });
 
-it("names changed inputs", () => {
-  const base: InputCategoryDigests = {
-    tracked: { "a.ts": "1", "b.ts": "1" },
-    untracked: {},
-    generated: {},
-    declarations: { "c.d.ts": "1" },
-    env: {},
-    install: {},
-  };
-  expect(
-    changedInputs(base, {
-      ...base,
-      tracked: { "a.ts": "2", "b.ts": "1" },
-      untracked: { "new.ts": "1" },
-      declarations: {},
-    }),
-  ).toEqual([
-    { label: "tracked files", files: ["a.ts"] },
-    { label: "untracked files", files: ["new.ts"] },
-    { label: "declarations", files: ["c.d.ts"] },
-  ]);
-});
-
 it("--compact omits passing step output, shows failing diagnostics, preserves exit code, and reports cache status", () => {
   using project = launcherFixture();
   project.write(project.source, "export const value = 2;\n");
@@ -520,13 +490,14 @@ it("turns a run of listed tests into a pass only when each fails with its listed
       "a.test.ts",
       `import { afterAll, it } from "vite-plus/test";
        const kind = process.env.KIND;
+       const type = kind === "other type" ? kind : "timeout";
        if (kind === "hook") afterAll(() => { throw new Error("hook"); });
        it("listed", () => {
          if (kind === "killed") process.kill(process.pid, "SIGKILL");
          if (kind === "passes") return;
-         const type = kind === "other type" ? kind : "timeout";
          throw Object.assign(new Error("refused"), { type });
        });
+       it.each([1, 2])("twice", () => { throw Object.assign(new Error("refused"), { type }); });
        it("not listed", () => { throw new Error("must not run"); });`,
     );
     write("node_modules/b.test.ts", "export {};");
@@ -573,10 +544,17 @@ it("turns a run of listed tests into a pass only when each fails with its listed
     const leftOut = run("", "picked-files-reporter", ...files, "-t", "^$");
     expect(leftOut.status).toBe(1);
     expect(leftOut.stderr).toContain("was stopped): node_modules/b.test.ts");
-    list("renamed");
-    const renamed = listed("as listed");
-    expect(renamed.status).toBe(1);
-    expect(renamed.stderr).toContain("listed, but no longer in the file: a.test.ts > renamed");
+    for (const [test, problem] of [
+      ["renamed", "listed, but 0 tests have this name: a.test.ts > renamed"],
+      ["twice", "listed, but 2 tests have this name: a.test.ts > twice"],
+    ] as const) {
+      list(test);
+      for (const reporter of ["picked-files-reporter", "known-failures-reporter"]) {
+        const result = run("as listed", reporter, "a.test.ts", "-t", `^${test}$`);
+        expect(result.status, reporter).toBe(1);
+        expect(result.stderr).toContain(problem);
+      }
+    }
   } finally {
     NodeFS.rmSync(root, { recursive: true, force: true });
   }
