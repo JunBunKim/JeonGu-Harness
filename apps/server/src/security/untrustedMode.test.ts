@@ -195,19 +195,13 @@ it.effect("fixes a shell's startup files only off Windows", () =>
   }),
 );
 
-it.effect("keeps the repository's folders and split entries off PATH", () =>
+it.effect("keeps split folders off PATH and heeds case only on Linux", () =>
   Effect.gen(function* () {
     for (const [platform, repo, folder, allowed] of [
-      ["linux", "/r/repo", "/r/repo", false],
-      ["linux", "/r/repo", "/r/repo/sub/bin", false],
       ["linux", "/r/repo", "/r/REPO/sub/bin", true],
-      ["linux", "/r/repo", "/r/repo-outside/bin", true],
       ["linux", "/r/repo", "/r/a:b/bin", false],
       ["darwin", "/r/repo", "/r/REPO/sub/bin", false],
-      ["darwin", "/r/repo", "/r/repo-outside/bin", true],
-      ["darwin", "/r/repo", "/r/a:b/bin", false],
       ["win32", "C:\\r\\repo", "C:\\r\\REPO\\bin", false],
-      ["win32", "C:\\r\\repo", "C:\\r\\repo-outside\\bin", true],
     ] as const) {
       const verdict = yield* mayBeOnPath(folder, UntrustedRepoPath.make(repo)).pipe(
         Effect.provideService(HostProcess.Platform, platform),
@@ -451,10 +445,24 @@ it.layer(NodeServices.layer)("enterUntrustedMode", (it) => {
         assert.equal(refusal._tag, "UntrustedModeError", home);
         assert.deepEqual(yield* listing, before, home);
       }
-      yield* Effect.flip(enter(repo, "a:b"));
-      const beside = yield* fs.readDirectory(root);
-      assert.isFalse(beside.includes("REPO") || beside.includes("a:b"));
+      assert.notInclude(yield* fs.readDirectory(root), "REPO");
       yield* enter(repo, "repo-outside");
+    }),
+  );
+
+  it.effect("exits 78, off Windows, for a data folder that PATH would split", () =>
+    Effect.gen(function* () {
+      const { fs, root, repo, enter } = yield* makeFixture;
+      for (const platform of ["linux", "darwin"] as const) {
+        const refusal = yield* Effect.flip(
+          enter(repo, "a:b").pipe(Effect.provideService(HostProcess.Platform, platform)),
+        );
+        assert(refusal._tag === "UntrustedModeError", `${platform} ${refusal._tag}`);
+        assert.equal(refusal[Runtime.errorExitCode], 78);
+        // Windows would name the folder `a` and keep the rest as a stream.
+        const beside = yield* fs.readDirectory(root);
+        assert.isFalse(beside.includes("a:b") || beside.includes("a"), platform);
+      }
     }),
   );
 

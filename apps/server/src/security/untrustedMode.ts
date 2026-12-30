@@ -242,7 +242,17 @@ export const enterUntrustedMode = Effect.fn("untrustedMode.enter")(function* (
   const claimPath = path.join(isolationDir, "repository");
 
   const platform = yield* HostProcess.Platform;
-  yield* requireFreshState(config, isolationDir);
+  yield* requireFreshState(config, isolationDir).pipe(
+    Effect.mapError((cause) =>
+      platform !== "win32" &&
+      cause._tag === "UntrustedPathError" &&
+      cause.reason === "alternate-data-stream"
+        ? new UntrustedModeError({
+            detail: `${cause.path} contains a colon, which separates folders on PATH. Pass --base-dir with a folder elsewhere.`,
+          })
+        : cause,
+    ),
+  );
   if (platform !== "win32") {
     // Before anything is created: a refused data folder can be inside the repository.
     yield* requireSafeWrapperFolder(
