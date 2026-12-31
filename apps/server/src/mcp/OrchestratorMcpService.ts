@@ -114,7 +114,11 @@ import {
   inheritRolePolicyForChild,
   WorkflowRolePolicyStore,
 } from "../jeongu/workflowRolePolicy.ts";
-import { carriesReviewNotice } from "../jeongu/reviewRounds.ts";
+import {
+  carriesReviewNotice,
+  nextReviewRound,
+  proposalReviewRequest,
+} from "../jeongu/reviewRounds.ts";
 import {
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
@@ -4077,6 +4081,15 @@ const make = Effect.gen(function* () {
             ),
             author: parentRun.modelSelection,
             reviewer: target.modelSelection,
+            checkRound: (brief) =>
+              loadThreadRecords(parent.thread.id, ["subagents", "messages"], {
+                messageRoles: ["user"],
+              }).pipe(
+                Effect.map((r) => {
+                  const n = nextReviewRound(parent.thread.id, r, proposalReviewRequest(brief));
+                  return typeof n === "string" ? n : undefined;
+                }),
+              ),
           }).pipe(Effect.provideContext(files));
           dispatchedTask = localTaskPrompt({ task: brief, role: "review" });
         }

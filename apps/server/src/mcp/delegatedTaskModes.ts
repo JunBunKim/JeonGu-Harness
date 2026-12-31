@@ -15,6 +15,7 @@ import {
   extractSection,
   normalizeText,
   reviewIdentityText,
+  sha256Hex,
   validatePremiseCheckBody,
 } from "../orchestration-v2/ProposalGate.ts";
 
@@ -177,6 +178,12 @@ export const premiseCheckOf = (text: string): string | undefined =>
         ?.match(/(?:Assumed|Alternative|Why stay\/pivot):.*/giu)
         ?.join("\n")
     : undefined;
+
+/** Short hash of a valid `## Premise check`, so copying it under another path is no new rethink. */
+export const rethinkIdOf = (text: string): string | undefined => {
+  const check = premiseCheckOf(text);
+  return check === undefined ? undefined : sha256Hex(check).slice(0, 16);
+};
 
 /** What a review asks first when its author had to rethink after two that were not accepted. */
 export const JUDGE_RETHINK =

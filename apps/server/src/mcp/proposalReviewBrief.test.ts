@@ -1,16 +1,21 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { GuestMessageId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import { followUpRefusal, nextReviewRound, reviewRequestOf } from "../jeongu/reviewRounds.ts";
+import {
+  followUpRefusal,
+  nextReviewRound,
+  reviewNotice,
+  reviewRequestOf,
+} from "../jeongu/reviewRounds.ts";
 import * as ProposalGate from "../orchestration-v2/ProposalGate.ts";
 import { asPlainReview, localTaskPrompt } from "./delegatedTaskModes.ts";
-import { assembleProposalReviewBrief } from "./proposalReviewBrief.ts";
+import { assembleProposalReviewBrief, readProposalReviewBrief } from "./proposalReviewBrief.ts";
 
 const SUMMARY =
   "## Summary\nYou want: safe reviews\nChanges: a server brief\nDecision: approve this";
@@ -67,6 +72,7 @@ it.layer(NodeServices.layer)("assembleProposalReviewBrief", (it) => {
         [{ priorDraftPath: draftPath }, "same content"],
         [{ priorDraftPath: second }, "NO_REVIEW"],
         [{ question: "BRIEF_SOURCE: server-assembled" }, "question cannot start"],
+        [{ question: "RETHINK: 0123456789abcdef" }, "question cannot start"],
         [{ evidence: `Seen:\r\n  prior_${DECOY.split("\n")[1]}` }, "evidence cannot start"],
         [{ constraints: "None\u2028WORKTREE: C:/other" }, "constraints cannot start"],
         [{ priorDraftPath: second, changesSummary: DECOY }, "changesSummary cannot start"],
@@ -152,7 +158,101 @@ it.layer(NodeServices.layer)("assembleProposalReviewBrief", (it) => {
       // Only the second brief's link to the first draft makes these two rounds of one proposal.
       records = [first, review("r2", confirm, "VERDICT: REJECT")];
       const third = { draftPath: yield* write("3.md", three), priorDraftPath: second };
-      assert.include((yield* Effect.flip(assemble(third))).message, "TWO_ROUND_CAP_REACHED");
+      const cap = yield* Effect.flip(assemble(third));
+      assert.match(cap.message, /TWO_ROUND_CAP_REACHED.*priorDraftPath/u);
+
+      // Rethought blind draft carries RETHINK: + JUDGE_RETHINK in Step 2; readProposalReviewBrief parses it.
+      const pc =
+        "## Premise check\nAssumed: guard belongs in caller.\nAlternative: guard belongs in run start.\nWhy stay/pivot: later send skipped caller.\n";
+      const rPath = yield* write("rethought.md", `${draftOf("Change R")}${pc}`);
+      const briefR = yield* assemble({ draftPath: rPath });
+      assert.match(briefR, /\nRETHINK: [0-9a-f]{16}\n[^]*First judge its `## Premise check`/u);
+      const parsed = readProposalReviewBrief(localTaskPrompt({ task: briefR, role: "review" }));
+      assert.deepStrictEqual(
+        [parsed?.canonPath, parsed?.priorSha256, readProposalReviewBrief("plain")],
+        [ProposalGate.canonicalPathKey(rPath), undefined, undefined],
+      );
+      assert.match(parsed?.rethink ?? "", /^[0-9a-f]{16}$/u);
     }),
   );
+
+  it("tracks parallel waves, premise rethinks, and guest replies for proposal reviews", () => {
+    const p = ThreadId.make("p");
+    const pOf = (ch: string, path: string, prior?: string, re?: string) =>
+      localTaskPrompt({
+        role: "review",
+        task: `BRIEF_SOURCE: server-assembled\nPROPOSAL_SHA256: ${ch.repeat(64)}\nPROPOSAL_PATH: ${path}${prior ? `\nPRIOR_PROPOSAL_SHA256: ${prior.repeat(64)}` : ""}${re ? `\nRETHINK: ${re}` : ""}\n\nBody.`,
+      });
+    const req = (ch: string, path: string, prior?: string, re?: string) =>
+      reviewRequestOf({ prompt: pOf(ch, path, prior, re) })!;
+    type S = OrchestrationV2Subagent;
+    const t = (
+      id: string,
+      prompt: string,
+      [s, e]: [number, number],
+      result: string | null,
+      status: S["status"] = "completed",
+    ) =>
+      ({
+        id: NodeId.make(id),
+        threadId: p,
+        origin: "app_owned",
+        childThreadId: ThreadId.make(`c:${id}`),
+        prompt,
+        status,
+        result,
+        startedAt: DateTime.makeUnsafe(s),
+        completedAt: status === "running" ? null : DateTime.makeUnsafe(e),
+        updatedAt: DateTime.makeUnsafe(e),
+      }) as S;
+    const g = { guestMessageId: GuestMessageId.make("g:1"), name: "G", text: "Go." };
+    const msg = (at: number, guest = false) => ({
+      threadId: p,
+      createdBy: "user" as const,
+      createdAt: DateTime.makeUnsafe(at),
+      ...(guest ? { context: { version: 1 as const, guest: g, records: [] } } : {}),
+    });
+    type M = ReturnType<typeof msg>;
+    type R = ReturnType<typeof req>;
+    const rnd = (s: ReadonlyArray<S>, r: R, m: ReadonlyArray<M> = []) =>
+      nextReviewRound(p, { subagents: s, messages: m }, r);
+    const ntc = (s: ReadonlyArray<S>, a: S, m: ReadonlyArray<M> = []) =>
+      reviewNotice(p, { subagents: s, messages: m }, a);
+    const [rej, fix] = ["VERDICT: REJECT", "VERDICT: ACCEPT WITH CHANGES"];
+
+    // 6 parallel R1s fail -> 1 wave; all 6 R2s stay allowed, no stop notice.
+    const p6 = Array.from({ length: 6 }, (_, i) =>
+      t(`p${i}`, pOf(`${i + 1}`, `C:/p${i}.md`), [10, 20 + i], fix),
+    );
+    p6.forEach((task, i) => {
+      assert.isUndefined(ntc(p6, task));
+      const r2 = req(String.fromCharCode(97 + i), `C:/p${i}b.md`, `${i + 1}`);
+      assert.deepStrictEqual(rnd(p6, r2), { inARow: 2, sinceRethink: 2 });
+    });
+    // 5 parallel R1s fail + 1 failed R2 = 2 waves (not 6).
+    const p5r2 = t("p0r2", pOf("a", "C:/p0b.md", "1"), [30, 40], rej);
+    const f1 = [...p6.slice(0, 5), p5r2];
+    assert.include(ntc(f1, p5r2), "stop and rethink");
+    assert.deepStrictEqual(rnd(f1, req("b", "C:/p1b.md", "2")), { inARow: 3, sinceRethink: 2 });
+    // 6 sequential R1 renames hit TAKE_TO_USER; guest reply does not unlock.
+    const seq6 = Array.from({ length: 6 }, (_, i) =>
+      t(`s${i}`, pOf(`${i + 1}`, `C:/s${i}.md`), [100 + i * 20, 110 + i * 20], rej),
+    );
+    assert.include(ntc(seq6, seq6[5]!), "take the open");
+    const fresh = req("e", "C:/s6.md", undefined, "0123456789abcdef");
+    assert.include(rnd(seq6, fresh, [msg(300, true)]) as string, "take the open");
+    assert.deepStrictEqual(rnd(seq6, fresh, [msg(300)]), { inARow: 1, sinceRethink: 1 });
+    // R1 before owner reply + R2 failing after -> rethink; aborted != used, active = used.
+    const pre = t("pre", pOf("1", "C:/a.md"), [10, 20], rej);
+    const post = t("post", pOf("2", "C:/a2.md", "1"), [40, 50], rej);
+    const m30 = [msg(30)];
+    assert.include(ntc([pre, post], post, m30), "stop and rethink");
+    assert.include(rnd([pre, post], req("3", "C:/b.md"), m30) as string, "stop and rethink");
+    const rh = "abcdef0123456789";
+    const withRe = req("5", "C:/ok.md", undefined, rh);
+    const ab = t("ab", pOf("4", "C:/ab.md", undefined, rh), [60, 70], null, "cancelled");
+    assert.deepStrictEqual(rnd([pre, post, ab], withRe, m30), { inARow: 2, sinceRethink: 1 });
+    const run = t("run", pOf("5", "C:/ok.md", undefined, rh), [80, 80], null, "running");
+    assert.include(rnd([pre, post, run], withRe, m30) as string, "stop and rethink");
+  });
 });

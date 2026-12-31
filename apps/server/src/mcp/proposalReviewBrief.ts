@@ -10,10 +10,11 @@ import * as Effect from "effect/Effect";
 
 import * as ProposalGate from "../orchestration-v2/ProposalGate.ts";
 import { readProposalDraft } from "../proposal/ProposalDraft.ts";
+import { JUDGE_RETHINK, rethinkIdOf } from "./delegatedTaskModes.ts";
 
 // WORKTREE is here because `task_status` reads it as the checkout of a `gitReview`.
 const RESERVED_HEADER_RE =
-  /(?:^|[\r\n\u2028\u2029])[^\S\r\n\u2028\u2029]*(BRIEF_SOURCE|PRE_REVIEW_CHECK|WORKTREE|(?:PRIOR_)?PROPOSAL_SHA256|PROPOSAL_PATH|PACKET_SHA256|FINISH_LINE_SHA256)[^\S\r\n\u2028\u2029]*:/iu;
+  /(?:^|[\r\n\u2028\u2029])[^\S\r\n\u2028\u2029]*(BRIEF_SOURCE|PRE_REVIEW_CHECK|WORKTREE|RETHINK|(?:PRIOR_)?PROPOSAL_SHA256|PROPOSAL_PATH|PACKET_SHA256|FINISH_LINE_SHA256)[^\S\r\n\u2028\u2029]*:/iu;
 
 const DECISION_FORMAT = `Keep the proposal to user-visible outcomes, scope and safety limits; flag enforcement or recording choreography for removal and request no extra procedure. Put optional notes under \`VERDICT: ACCEPT\`; keep \`VERDICT: ACCEPT WITH CHANGES\` for changes that must be made.
 Blind tests: from the proposal text alone, decide whether it requires a test whose expected result the tested person or agent must not see. An id is 1-40 lowercase letters, digits and hyphens and never gives the result away. pass: the first result must pass. run: it must run once, whatever the result.
@@ -48,6 +49,32 @@ function compactDiff(prior: string, next: string): string {
     : diff.trimEnd();
 }
 
+export interface ProposalReviewBrief {
+  readonly sha256: string;
+  readonly canonPath: string | null;
+  readonly priorSha256: string | undefined;
+  readonly rethink: string | undefined;
+}
+
+const hex64 = (v?: string) => (v && /^[0-9a-f]{64}$/iu.test(v) ? v.toLowerCase() : undefined);
+
+/** Parses a server-assembled `proposalReview` brief header for round tracking. */
+export function readProposalReviewBrief(prompt: string): ProposalReviewBrief | undefined {
+  const block = ProposalGate.SERVER_BRIEF_HEADER_RE.exec(ProposalGate.normalizeText(prompt))?.[1];
+  if (block === undefined) return undefined;
+  const h = new Map(
+    block.split("\n").map((l) => [l.slice(0, l.indexOf(": ")), l.slice(l.indexOf(": ") + 2)]),
+  );
+  const sha256 = hex64(h.get("PROPOSAL_SHA256"));
+  if (!sha256) return undefined;
+  return {
+    sha256,
+    canonPath: ProposalGate.canonicalPathKey(h.get("PROPOSAL_PATH")),
+    priorSha256: hex64(h.get("PRIOR_PROPOSAL_SHA256")),
+    rethink: h.get("RETHINK") || undefined,
+  };
+}
+
 export const assembleProposalReviewBrief = Effect.fn("proposalReviewBrief.assemble")(function* (
   input: OrchestratorMcpProposalReviewInput,
   options: {
@@ -56,6 +83,9 @@ export const assembleProposalReviewBrief = Effect.fn("proposalReviewBrief.assemb
     readonly allowSameFamily: boolean;
     readonly author: ModelSelection;
     readonly reviewer: ModelSelection;
+    readonly checkRound?: (
+      brief: ProposalReviewBrief,
+    ) => Effect.Effect<string | undefined, OrchestratorMcpFailure>;
   },
 ) {
   for (const field of ["question", "evidence", "constraints", "changesSummary"] as const) {
@@ -96,8 +126,14 @@ export const assembleProposalReviewBrief = Effect.fn("proposalReviewBrief.assemb
   if (prior?.sha256 === sha256) {
     return yield* refuse("proposalReview.priorDraftPath has the same content as draftPath.");
   }
+  const canonPath = ProposalGate.canonicalPathKey(realPath);
+  const rethink = rethinkIdOf(draft.body);
+  const roundRefusal =
+    options.checkRound &&
+    (yield* options.checkRound({ sha256, canonPath, priorSha256: prior?.sha256, rethink }));
+  if (roundRefusal) return yield* refuse(roundRefusal);
   const blocked = yield* ProposalGate.reviewDispatchRefusal(
-    { sha256, canonPath: ProposalGate.canonicalPathKey(realPath), priorSha256: prior?.sha256 },
+    { sha256, canonPath, priorSha256: prior?.sha256 },
     options.lookup,
     options.allowSameFamily,
   ).pipe(Effect.catch((error) => refuse(`DB_UNAVAILABLE: ${error.message}`)));
@@ -108,6 +144,7 @@ export const assembleProposalReviewBrief = Effect.fn("proposalReviewBrief.assemb
     `PROPOSAL_SHA256: ${sha256}`,
     `PROPOSAL_PATH: ${realPath}`,
     ...(prior ? [`PRIOR_PROPOSAL_SHA256: ${prior.sha256}`] : []),
+    ...(rethink === undefined ? [] : [`RETHINK: ${rethink}`]),
     "",
     // A review that ends its turn with work still running loses its verdict to a wake-up run.
     "Independent review of a proposal to the user. Read-only: change nothing, and start no agents or background tasks.",
@@ -120,7 +157,7 @@ export const assembleProposalReviewBrief = Effect.fn("proposalReviewBrief.assemb
         ]
       : [
           "Step 1. From the question, evidence and constraints below alone, give your own answer in at most 5 lines.",
-          `Step 2. Open \`${realPath}\`, verify \`Observed facts & file paths\` on disk, challenge \`Rejected alternatives\`, \`Not covered\` and \`Undo / cost\`, and ignore unsupported framing.`,
+          `Step 2. ${rethink === undefined ? "" : `${JUDGE_RETHINK} `}Open \`${realPath}\`, verify \`Observed facts & file paths\` on disk, challenge \`Rejected alternatives\`, \`Not covered\` and \`Undo / cost\`, and ignore unsupported framing.`,
           "Say what in this proposal shows the user would use or needs the result. If nothing does, say what is missing as a required change.",
         ]),
     "",

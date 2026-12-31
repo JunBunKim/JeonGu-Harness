@@ -26,7 +26,7 @@ import {
 } from "../jeongu/testDiffGuard.ts";
 import { normalizeText, SERVER_BRIEF_HEADER_RE } from "../orchestration-v2/ProposalGate.ts";
 import { readProposalDraft } from "../proposal/ProposalDraft.ts";
-import { JUDGE_RETHINK, premiseCheckOf } from "./delegatedTaskModes.ts";
+import { JUDGE_RETHINK, rethinkIdOf } from "./delegatedTaskModes.ts";
 
 const ALLOWED_GIT_REVIEW_KEYS: ReadonlySet<string> = new Set([
   "repo",
@@ -710,7 +710,7 @@ export const resolveGitReview = Effect.fn("gitReviewBrief.resolve")(function* (
   );
   const anchorSha = NodeCrypto.createHash("sha256").update(anchor.bytes).digest("hex");
   const anchorResolved = tryRealpathNative(anchor.realPath) ?? anchor.realPath;
-  const premiseCheck = premiseCheckOf(normalizeText(anchor.text));
+  const rethink = rethinkIdOf(normalizeText(anchor.text));
 
   const topRes = yield* execGitRo(repoRealPath, ["rev-parse", "--show-toplevel"]);
   const insideRes = yield* execGitRo(repoRealPath, ["rev-parse", "--is-inside-work-tree"]);
@@ -859,9 +859,7 @@ export const resolveGitReview = Effect.fn("gitReviewBrief.resolve")(function* (
     baseRecord: cleanBaseRecord,
     round,
     priorReview: cleanPriorReview,
-    rethink:
-      premiseCheck &&
-      NodeCrypto.createHash("sha256").update(premiseCheck).digest("hex").slice(0, 16),
+    rethink,
     direct: toplevelInAllowedRoots || isWithinRealRoots(toplevelRealPath, childRealRoots, isWin),
   } satisfies ResolvedGitReview;
 });

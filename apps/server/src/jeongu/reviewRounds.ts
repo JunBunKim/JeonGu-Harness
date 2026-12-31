@@ -10,14 +10,15 @@ import * as DateTime from "effect/DateTime";
 
 import { PLAIN_REVIEW_FORMAT, premiseCheckOf, taskPrompt } from "../mcp/delegatedTaskModes.ts";
 import { readServerReviewBrief, type ResolvedGitReview } from "../mcp/gitReviewBrief.ts";
-import { parseVerdict, SERVER_BRIEF_HEADER_RE } from "../orchestration-v2/ProposalGate.ts";
+import { type ProposalReviewBrief, readProposalReviewBrief } from "../mcp/proposalReviewBrief.ts";
+import { parseVerdict } from "../orchestration-v2/ProposalGate.ts";
 import { normalizeWorkspacePath } from "./handoffIntegrity.ts";
 import { MAX_REVIEW_ROUNDS, type ReviewTarget } from "./reviewTransfer.ts";
 
 const MAX_UNACCEPTED_REVIEWS = 6;
 
 const RETHINK_FIRST =
-  "Two reviews in a row were not accepted. Before you edit anything else, stop and rethink the whole task, with the engineering-principles skill if you have it. Name what both attempts assumed, find an observation that would prove it wrong, and make it. Then change course, shrink the job, or stay if the evidence supports that, and go on without asking. The next review says so under `## Premise check`, with `Assumed:`, `Alternative:` and `Why stay/pivot:`: in the task, or for `gitReview` in a new finish line that starts at round 1. Go to the user only if no tested idea is left, a reason you already found comes back, or the new course leaves what they approved.";
+  "Two reviews in a row were not accepted. Before you edit anything else, stop and rethink the whole task, with the engineering-principles skill if you have it. Name what both attempts assumed, find an observation that would prove it wrong, and make it. Then change course, shrink the job, or stay if the evidence supports that, and go on without asking. The next review says so under `## Premise check`, with `Assumed:`, `Alternative:` and `Why stay/pivot:`: in the task, for `gitReview` in a new finish line that starts at round 1, or for `proposalReview` in a new blind draft (no `priorDraftPath`). Go to the user only if no tested idea is left, a reason you already found comes back, or the new course leaves what they approved.";
 const TAKE_TO_USER =
   "Six reviews in a row were not accepted. Stop here and take the open findings to the user, with what you assumed and tested. The next review can start once they reply in this thread.";
 
@@ -25,9 +26,13 @@ type Tasks = ReadonlyArray<OrchestrationV2Subagent>;
 type Prompted = Pick<OrchestrationV2Subagent, "prompt">;
 
 /** What the thread that asked for the reviews holds: its tasks, and its user messages. */
+type ReviewMessage = Pick<
+  OrchestrationV2ConversationMessage,
+  "threadId" | "createdBy" | "scheduledTaskId" | "context" | "createdAt"
+>;
 interface ReviewRecords {
   readonly subagents: Tasks;
-  readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
+  readonly messages: ReadonlyArray<ReviewMessage>;
 }
 
 const IMPLEMENTATION_START = taskPrompt({ role: "implementation", task: "" });
@@ -35,8 +40,7 @@ const IMPLEMENTATION_START = taskPrompt({ role: "implementation", task: "" });
 export const isPlainReview = ({ prompt }: Prompted) =>
   prompt.endsWith(PLAIN_REVIEW_FORMAT) && !prompt.startsWith(IMPLEMENTATION_START);
 
-const isProposalReview = ({ prompt }: Prompted) =>
-  /^PROPOSAL_SHA256: /mu.test(SERVER_BRIEF_HEADER_RE.exec(prompt)?.[1] ?? "");
+const isProposalReview = ({ prompt }: Prompted) => readProposalReviewBrief(prompt) !== undefined;
 
 const isActive = (task: OrchestrationV2Subagent) => isOrchestrationV2WorkActive(task.status);
 const startOf = ({ startedAt }: OrchestrationV2Subagent) =>
@@ -66,7 +70,8 @@ const userWroteAt = (threadId: ThreadId, messages: ReviewRecords["messages"]) =>
     (latest, message) =>
       message.threadId === threadId &&
       message.createdBy === "user" &&
-      message.scheduledTaskId === undefined
+      message.scheduledTaskId === undefined &&
+      message.context?.guest === undefined
         ? Math.max(latest, DateTime.toEpochMillis(message.createdAt))
         : latest,
     0,
@@ -102,8 +107,16 @@ const rethinkOf = ({ prompt }: Prompted) =>
 interface ReviewRequest {
   readonly loop: string;
   readonly rethink: string | undefined;
+  readonly proposal?: ProposalReviewBrief | undefined;
 }
+export const proposalReviewRequest = (proposal: ProposalReviewBrief): ReviewRequest => ({
+  loop: "proposal",
+  rethink: proposal.rethink,
+  proposal,
+});
 export function reviewRequestOf(task: Prompted): ReviewRequest | undefined {
+  const proposal = readProposalReviewBrief(task.prompt);
+  if (proposal !== undefined) return proposalReviewRequest(proposal);
   const loop = loopOf(task);
   return loop === undefined ? undefined : { loop, rethink: rethinkOf(task) };
 }
@@ -114,6 +127,67 @@ export const gitReviewRequest = (
 type Round = NonNullable<OrchestrationV2Subagent["reviewRound"]>;
 const FIRST: Round = { inARow: 1, sinceRethink: 1 };
 
+const settledAnswerOf = (tasks: Tasks) =>
+  tasks.findLast((task) => !isActive(task) && parseVerdict(task.result) !== null);
+const startedAfter = (start: number, prev: readonly [number, number]) =>
+  start > prev[1] || (start === prev[1] && prev[1] > prev[0]);
+const briefsConnected = (a: ProposalReviewBrief, b: ProposalReviewBrief) =>
+  a.sha256 === b.sha256 ||
+  a.sha256 === b.priorSha256 ||
+  b.sha256 === a.priorSha256 ||
+  (a.canonPath !== null && a.canonPath === b.canonPath);
+
+function proposalState(threadId: ThreadId, { subagents, messages }: ReviewRecords) {
+  const ownerAt = userWroteAt(threadId, messages);
+  const usedRethinks = new Set<string>();
+  const raw = [...tasksByChild(threadId, subagents)].flatMap(([child, tasks]) => {
+    const first = tasks[0];
+    const brief = child && first ? readProposalReviewBrief(first.prompt) : undefined;
+    if (!brief) return [];
+    if (tasks.some(isActive) && brief.rethink) usedRethinks.add(brief.rethink);
+    const answer = settledAnswerOf(tasks);
+    if (!answer) return [];
+    if (endOf(answer) > ownerAt && brief.rethink) usedRethinks.add(brief.rethink);
+    return [{ first: first!, answer, brief }];
+  });
+  const parent = raw.map((_, i) => i);
+  const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i]!)));
+  raw.forEach((a, i) => {
+    for (let j = i + 1; j < raw.length; j++)
+      if (briefsConnected(a.brief, raw[j]!.brief)) parent[find(j)] = find(i);
+  });
+  const entries = raw.map((entry, i) => ({ ...entry, lineage: find(i) }));
+  const counts = new Map<number, number>();
+  const postOwner = entries
+    .filter(({ answer, lineage }) => {
+      if (endOf(answer) > ownerAt) return true;
+      if (!isAccepted(answer)) counts.set(lineage, (counts.get(lineage) ?? 0) + 1);
+      return false;
+    })
+    .toSorted((a, b) => endOf(a.answer) - endOf(b.answer) || startOf(a.first) - startOf(b.first));
+  let waves = 0;
+  let last: readonly [number, number] | undefined;
+  let exhausted: readonly [number, number] | undefined;
+  const rethoughtAt = new Map<number, number>();
+  for (const { first, answer, brief, lineage } of postOwner) {
+    const [start, end] = [startOf(first), endOf(answer)];
+    if (!brief.priorSha256 && brief.rethink)
+      rethoughtAt.set(lineage, Math.max(rethoughtAt.get(lineage) ?? -Infinity, start));
+    if (isAccepted(answer)) {
+      const rs = rethoughtAt.get(lineage);
+      if (!exhausted || (rs !== undefined && startedAfter(rs, exhausted)))
+        [waves, last, exhausted] = [0, undefined, undefined];
+      continue;
+    }
+    const count = (counts.get(lineage) ?? 0) + 1;
+    counts.set(lineage, count);
+    if (!last || startedAfter(start, last)) [waves, last] = [waves + 1, [start, end]];
+    if (count >= MAX_REVIEW_ROUNDS && (!exhausted || end >= exhausted[1]))
+      exhausted = [exhausted && end === exhausted[1] ? Math.max(exhausted[0], start) : start, end];
+  }
+  return { ownerAt, entries, counts, waves, exhausted, usedRethinks };
+}
+
 /** A review keeps the round it started as, unless the user wrote in the thread since. */
 const roundOf = (threadId: ThreadId, messages: ReviewRecords["messages"], review: Tasks) =>
   userWroteAt(threadId, messages) >= startOf(review[0]!) ? FIRST : review[0]!.reviewRound;
@@ -122,8 +196,23 @@ const roundOf = (threadId: ThreadId, messages: ReviewRecords["messages"], review
 export function nextReviewRound(
   threadId: ThreadId,
   { subagents, messages }: ReviewRecords,
-  { loop, rethink }: ReviewRequest,
+  { loop, rethink, proposal }: ReviewRequest,
 ): Round | string {
+  if (proposal !== undefined) {
+    const s = proposalState(threadId, { subagents, messages });
+    if (s.waves >= MAX_UNACCEPTED_REVIEWS) return TAKE_TO_USER;
+    const needsRethink =
+      s.exhausted &&
+      !proposal.priorSha256 &&
+      (!proposal.rethink || s.usedRethinks.has(proposal.rethink));
+    if (needsRethink) return RETHINK_FIRST;
+    const prior = s.entries.reduce(
+      (max, { brief, lineage }) =>
+        briefsConnected(brief, proposal) ? Math.max(max, s.counts.get(lineage) ?? 0) : max,
+      0,
+    );
+    return { inARow: s.waves + 1, sinceRethink: prior + 1 };
+  }
   const reviews = reviewsOf(threadId, subagents, loop);
   if (reviews.some((tasks) => tasks.some(isActive)))
     return "Another review of this is still running. Read its result, or cancel it, before you start the next.";
@@ -159,6 +248,16 @@ export function reviewNotice(
   const review = tasksByChild(threadId, subagents)
     .get(answered.childThreadId)
     ?.map((task) => (task.id === answered.id ? answered : task));
+  if (review?.[0] && isProposalReview(review[0])) {
+    if (isActive(answered) || settledAnswerOf(review)?.id !== answered.id || isAccepted(answered))
+      return undefined;
+    const updated = subagents.map((task) => (task.id === answered.id ? answered : task));
+    const s = proposalState(threadId, { subagents: updated, messages });
+    if (endOf(answered) <= s.ownerAt) return undefined;
+    if (s.waves >= MAX_UNACCEPTED_REVIEWS) return TAKE_TO_USER;
+    const hit = s.entries.find(({ answer }) => answer.id === answered.id);
+    return hit && (s.counts.get(hit.lineage) ?? 0) >= MAX_REVIEW_ROUNDS ? RETHINK_FIRST : undefined;
+  }
   const loop = review?.[0] && loopOf(review[0]);
   if (
     review === undefined ||

@@ -268,7 +268,26 @@ const makeWorld = Effect.fn("makeWorld")(function* (
       Effect.forkScoped,
     );
     const now = yield* DateTime.now;
+    const messageId = MessageId.make(`answer:${providerTurnId}`);
     yield* Queue.offerAll(events, [
+      {
+        type: "message.updated",
+        driver,
+        message: {
+          id: messageId,
+          threadId: reviewThreadId,
+          runId: turn.runId,
+          nodeId: turn.rootNodeId,
+          role: "assistant",
+          text,
+          attachments: [],
+          streaming: false,
+          createdBy: "agent",
+          creationSource: "provider",
+          createdAt: now,
+          updatedAt: now,
+        },
+      },
       {
         type: "turn_item.updated",
         driver,
@@ -288,7 +307,7 @@ const makeWorld = Effect.fn("makeWorld")(function* (
           completedAt: now,
           updatedAt: now,
           type: "assistant_message",
-          messageId: MessageId.make(`answer:${providerTurnId}`),
+          messageId,
           text,
           streaming: false,
         },
@@ -351,7 +370,10 @@ const makeWorld = Effect.fn("makeWorld")(function* (
   };
 });
 
-const makeLayer = (turns: Array<McpToolkitSupport.ScriptedStartedTurn>) =>
+const makeLayer = (
+  turns: Array<McpToolkitSupport.ScriptedStartedTurn>,
+  settings?: { readonly proposalReviewPolicy?: "fresh-context" },
+) =>
   Layer.mergeAll(
     McpHttpServer.layerOrchestratorToolkit,
     McpHttpServer.layerThreadToolkit,
@@ -363,6 +385,7 @@ const makeLayer = (turns: Array<McpToolkitSupport.ScriptedStartedTurn>) =>
       McpToolkitSupport.makeMcpTestBaseLayer({
         name: "review-handoff",
         environmentDescriptor: descriptorOf(environmentId, "Review Handoff"),
+        ...(settings === undefined ? {} : { settings }),
         runEffectWorker: true,
         adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([
           McpToolkitSupport.makeScriptedProviderAdapter({
@@ -397,13 +420,14 @@ const makeLayer = (turns: Array<McpToolkitSupport.ScriptedStartedTurn>) =>
 
 const inWorld = <A, E, R>(
   body: (world: Effect.Success<ReturnType<typeof makeWorld>>) => Effect.Effect<A, E, R>,
+  settings?: { readonly proposalReviewPolicy?: "fresh-context" },
 ) =>
   Effect.suspend(() => {
     const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
     return makeWorld(turns).pipe(
       Effect.flatMap(body),
       Effect.scoped,
-      Effect.provide(makeLayer(turns)),
+      Effect.provide(makeLayer(turns, settings)),
     );
   });
 
@@ -904,5 +928,71 @@ it.effect("asks for a rethink after two plain reviews, whatever their role, and 
       assert.notInclude(yield* world.resultOf(author, mute), rethink);
       assert.include(yield* reject(yield* ask("general")), rethink);
     }),
+  ),
+);
+
+it.effect("applies the 2-round premise rethink and 6-round cap to proposal reviews", () =>
+  inWorld(
+    (world) =>
+      Effect.gen(function* () {
+        const write = (name: string, check = "") => {
+          const file = NodePath.join(world.project, name);
+          NodeFS.writeFileSync(
+            file,
+            `## Summary\nYou want: safe loops (${name}).\nChanges: cap (${name}).\nDecision: approve ${name}.\n${check}## Observed facts & file paths\nChecked reviewRounds.ts (${name}).\n## Exact change\nUpdate reviewRounds.ts (${name}).\n## Rejected alternatives\nHard stop at 2 (${name}).\n## Not covered\nExternal skills (${name}).\n## Undo / cost\nRevert commit (${name}).\n`,
+          );
+          return file;
+        };
+        const ask = (draftPath: string, priorDraftPath?: string) =>
+          world.call(coordinator, "delegate_task", {
+            proposalReview: {
+              draftPath,
+              question: "Sound?",
+              ...(priorDraftPath ? { priorDraftPath } : {}),
+            },
+          });
+        const run = (d: string, reply: string, prior?: string) =>
+          Effect.gen(function* () {
+            const rev = yield* world.reviewerOf(yield* ask(d, prior));
+            yield* world.answer(rev, reply);
+            return yield* world.resultOf(coordinator, rev);
+          });
+        const ref = (d: string, p?: string) => Effect.map(ask(d, p), world.refusalOf);
+        const chk = (w: string) => premiseCheck.replace("the caller", w);
+        const limit = "take the open findings to the user";
+        const rej = "No.\n\nVERDICT: REJECT";
+        const fix = "Fix.\n\nVERDICT: ACCEPT WITH CHANGES";
+        const ok = "WHERE_IT_WORKS: BUILT IN | Ok.\n\nVERDICT: ACCEPT";
+        // Sequential 6-round lifecycle: A (R1+R2) -> rethink B (R1+R2) -> rethink C (R1+R2) -> cap.
+        const [a1, a2] = [write("a1.md"), write("a2.md")];
+        assert.notInclude(yield* run(a1, rej), rethink);
+        assert.include(yield* run(a2, fix, a1), rethink);
+        assert.match(yield* ref(write("a3.md"), a2), /TWO_ROUND_CAP_REACHED.*priorDraftPath/u);
+        assert.include(yield* ref(write("b0.md")), rethink);
+        const b1 = write("b1.md", premiseCheck);
+        const b1Rev = yield* world.reviewerOf(yield* ask(b1));
+        const b1Text = (yield* world.orchestrator.getThreadProjection(b1Rev)).messages[0]!.text;
+        assert.match(b1Text, /\nRETHINK: [0-9a-f]{16}\n[^]*First judge its `## Premise check`/u);
+        yield* world.answer(b1Rev, rej);
+        assert.notInclude(yield* world.resultOf(coordinator, b1Rev), rethink);
+        assert.include(yield* run(write("b2.md", premiseCheck), rej, b1), rethink);
+        assert.include(yield* ref(write("c0.md", premiseCheck)), rethink);
+        const [d1, d2] = [write("c1.md", chk("the wrapper")), write("c2.md", chk("the wrapper"))];
+        assert.notInclude(yield* run(d1, rej), limit);
+        assert.include(yield* run(d2, rej, d1), limit);
+        assert.include(yield* ref(write("d1.md", chk("the dispatcher"))), limit);
+        assert.include(yield* ref(write("c3.md", chk("the wrapper")), d2), limit);
+        // Owner reply unlocks; sibling R2 allowed; unrelated ACCEPT keeps rethink; rethought ACCEPT clears it.
+        yield* world.userWrites(coordinator);
+        const [p1, s1] = [write("p1.md"), write("s1.md")];
+        for (const r of yield* Effect.all([ask(p1), ask(s1)]))
+          yield* world.answer(yield* world.reviewerOf(r), fix);
+        assert.include(yield* run(write("p2.md"), rej, p1), rethink);
+        yield* run(write("s2.md"), ok, s1);
+        assert.include(yield* ref(write("u1.md")), rethink);
+        yield* run(write("r1.md", chk("the dispatcher")), ok);
+        yield* world.reviewerOf(yield* ask(write("e1.md")));
+      }),
+    { proposalReviewPolicy: "fresh-context" },
   ),
 );

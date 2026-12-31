@@ -19382,6 +19382,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...task,
             status,
             result: answerText,
+            completedAt,
+            updatedAt: now,
             ...(outstandingWork === undefined ? {} : { outstandingWork }),
           },
         );

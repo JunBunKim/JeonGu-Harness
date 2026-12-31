@@ -627,6 +627,9 @@ export function validatePremiseCheckBody(body: string): {
   return { ok: true, message: null };
 }
 
+export const sha256Hex = (text: string) =>
+  NodeCrypto.createHash("sha256").update(text).digest("hex");
+
 export const canonicalSha256 = (body: string) =>
   NodeCrypto.createHash("sha256")
     .update(Buffer.from(`${body.replace(/\n+$/u, "")}\n`, "utf8"))
@@ -1676,7 +1679,10 @@ export const reviewDispatchRefusal = Effect.fn("ProposalGate.reviewDispatchRefus
   );
   const nonAccepted = countCompletedNonAcceptedRuns(byHash, allowSameFamily);
   if (nonAccepted.length >= MAX_PROPOSAL_REJECTED_ROUNDS) {
-    return formatProposalCapMessage(nonAccepted);
+    return (
+      `${formatProposalCapMessage(nonAccepted)} ` +
+      "To continue with a rethought proposal, save it under a new draft path with `## Premise check` and no `priorDraftPath`."
+    );
   }
   if (priorSha256 === undefined) return undefined;
   const prior = classifyRecords(byHash.get(priorSha256) ?? [], allowSameFamily);
