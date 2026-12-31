@@ -234,12 +234,14 @@ it.layer(NodeServices.layer)("assembleProposalReviewBrief", (it) => {
     const f1 = [...p6.slice(0, 5), p5r2];
     assert.include(ntc(f1, p5r2), "stop and rethink");
     assert.deepStrictEqual(rnd(f1, req("b", "C:/p1b.md", "2")), { inARow: 3, sinceRethink: 2 });
-    // 6 sequential R1 renames hit TAKE_TO_USER; guest reply does not unlock.
+    // 6 sequential R1 renames hit TAKE_TO_USER; late parallel ACCEPT and guest reply do not unlock.
     const seq6 = Array.from({ length: 6 }, (_, i) =>
       t(`s${i}`, pOf(`${i + 1}`, `C:/s${i}.md`), [100 + i * 20, 110 + i * 20], rej),
     );
     assert.include(ntc(seq6, seq6[5]!), "take the open");
     const fresh = req("e", "C:/s6.md", undefined, "0123456789abcdef");
+    const lateAccept = t("late", pOf("d", "C:/late.md"), [195, 220], "VERDICT: ACCEPT");
+    assert.include(rnd([...seq6, lateAccept], fresh) as string, "take the open");
     assert.include(rnd(seq6, fresh, [msg(300, true)]) as string, "take the open");
     assert.deepStrictEqual(rnd(seq6, fresh, [msg(300)]), { inARow: 1, sinceRethink: 1 });
     // R1 before owner reply + R2 failing after -> rethink; aborted != used, active = used.

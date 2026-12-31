@@ -158,13 +158,15 @@ function proposalState(threadId: ThreadId, { subagents, messages }: ReviewRecord
   });
   const entries = raw.map((entry, i) => ({ ...entry, lineage: find(i) }));
   const counts = new Map<number, number>();
-  const postOwner = entries
-    .filter(({ answer, lineage }) => {
-      if (endOf(answer) > ownerAt) return true;
-      if (!isAccepted(answer)) counts.set(lineage, (counts.get(lineage) ?? 0) + 1);
-      return false;
-    })
-    .toSorted((a, b) => endOf(a.answer) - endOf(b.answer) || startOf(a.first) - startOf(b.first));
+  const postOwner: Array<(typeof entries)[number]> = [];
+  for (const entry of entries) {
+    if (endOf(entry.answer) > ownerAt) postOwner.push(entry);
+    else if (!isAccepted(entry.answer))
+      counts.set(entry.lineage, (counts.get(entry.lineage) ?? 0) + 1);
+  }
+  postOwner.sort(
+    (a, b) => endOf(a.answer) - endOf(b.answer) || startOf(a.first) - startOf(b.first),
+  );
   let waves = 0;
   let last: readonly [number, number] | undefined;
   let exhausted: readonly [number, number] | undefined;
@@ -175,14 +177,17 @@ function proposalState(threadId: ThreadId, { subagents, messages }: ReviewRecord
       rethoughtAt.set(lineage, Math.max(rethoughtAt.get(lineage) ?? -Infinity, start));
     if (isAccepted(answer)) {
       const rs = rethoughtAt.get(lineage);
-      if (!exhausted || (rs !== undefined && startedAfter(rs, exhausted)))
+      if (
+        waves < MAX_UNACCEPTED_REVIEWS &&
+        (!exhausted || (rs !== undefined && startedAfter(rs, exhausted)))
+      )
         [waves, last, exhausted] = [0, undefined, undefined];
       continue;
     }
     const count = (counts.get(lineage) ?? 0) + 1;
     counts.set(lineage, count);
     if (!last || startedAfter(start, last)) [waves, last] = [waves + 1, [start, end]];
-    if (count >= MAX_REVIEW_ROUNDS && (!exhausted || end >= exhausted[1]))
+    if (count >= MAX_REVIEW_ROUNDS)
       exhausted = [exhausted && end === exhausted[1] ? Math.max(exhausted[0], start) : start, end];
   }
   return { ownerAt, entries, counts, waves, exhausted, usedRethinks };
