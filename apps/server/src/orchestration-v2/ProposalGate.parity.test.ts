@@ -567,12 +567,12 @@ const CANON_PATHS: ReadonlyArray<string | null> = [
   "",
   "   ",
   "`\"'  '`",
-  "C:\\Users\\Junny\\Docs\\..\\Reports\\PROPOSAL.md",
+  "C:\\Users\\Casey\\Docs\\..\\Reports\\PROPOSAL.md",
   "c:/users/casey/reports/proposal.md",
-  "`C:/Users/Junny/Reports/./PROPOSAL.md`",
-  "'C:\\Users\\Junny\\Reports\\PROPOSAL.md'",
-  '"C:/Users/Junny/Reports/a/b/..//PROPOSAL.md"',
-  "C:/Users/Junny/Reports/",
+  "`C:/Users/Casey/Reports/./PROPOSAL.md`",
+  "'C:\\Users\\Casey\\Reports\\PROPOSAL.md'",
+  '"C:/Users/Casey/Reports/a/b/..//PROPOSAL.md"',
+  "C:/Users/Casey/Reports/",
   "C:/",
   "/",
   "./reports/../reports/proposal.md",
@@ -2182,7 +2182,7 @@ describe.skipIf(!NodeFS.existsSync(GATE_SCRIPT))("ProposalGate matches proposal_
           const frac = pick(["", ".1", ".000001", ".123456789"]);
           fuzzIsoDates.push(`${year}-${month}-${dd}${sep}${hh}:05:09${frac}${tz}`);
           const pRoot = pick([
-            "C:\\Users\\Junny",
+            "C:\\Users\\Casey",
             "c:/users/casey",
             "./rel",
             "",
