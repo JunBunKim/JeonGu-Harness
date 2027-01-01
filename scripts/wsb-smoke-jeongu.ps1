@@ -643,7 +643,7 @@ try {
     $receiptLines.Add("JEONGU_INSTALLER_SHA256=$((Get-FileHash $jeonguExeResolved -Algorithm SHA256).Hash.ToLowerInvariant())")
     $receiptLines.Add("PREVIOUS_INSTALLER=$previousExeResolved")
     $receiptLines.Add("PREVIOUS_INSTALLER_SHA256=$((Get-FileHash $previousExeResolved -Algorithm SHA256).Hash.ToLowerInvariant())")
-    $receiptLines.Add("EXPECTED_UPGRADE=$previousVersion (database $ExpectedPreviousDatabaseVersion) -> $ExpectedVersion (database $ExpectedDatabaseVersion)")
+    $receiptLines.Add("EXPECTED_UPGRADE=$previousVersion (database $ExpectedPreviousMainDatabaseVersion/$ExpectedPreviousDatabaseVersion) -> $ExpectedVersion (database $ExpectedMainDatabaseVersion/$ExpectedDatabaseVersion)")
     $receiptLines.Add("WSB_RECEIPT_FOUND=$receiptFound")
     $receiptLines.Add("WSB_BOOT_TO_RECEIPT_SEC=$receiptReadySec")
     if ($receiptFound) {
