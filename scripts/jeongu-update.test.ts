@@ -5,7 +5,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { describe, expect, it } from "vite-plus/test";
+import { afterAll, describe, expect, it } from "vite-plus/test";
 
 const SCRIPT = NodePath.resolve(import.meta.dirname, "jeongu-update.ps1");
 const CMD_WRAPPER = NodePath.resolve(import.meta.dirname, "update-jeongu.cmd");
@@ -33,6 +33,38 @@ function invoke(opts: Record<string, string | boolean | undefined>) {
   return { code: res.status, output: `${res.stdout}${res.stderr}` };
 }
 
+const OLD = "0.1.17-nightly.20261217.6386";
+const NEW = "0.1.17-nightly.20261218.6400";
+const installerName = (version: string) => `JeonGu-${version}-x64.exe`;
+const installedVersion = (exe: string) =>
+  NodeChildProcess.spawnSync(
+    "powershell.exe",
+    ["-NoProfile", "-Command", `(Get-Item -LiteralPath '${exe}').VersionInfo.FileVersion`],
+    { encoding: "utf8" },
+  ).stdout.trim();
+
+let appStubs: string | undefined;
+/** Folder of small programs, each reporting one version the way an installed JeonGu.exe does. */
+function appStubDir() {
+  if (appStubs !== undefined) return appStubs;
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jeongu-app-"));
+  const build = [OLD, NEW]
+    .map(
+      (version, index) =>
+        `Add-Type -TypeDefinition '[assembly: System.Reflection.AssemblyFileVersion("${version}")] public static class P${index} { public static void Main() {} }' -OutputAssembly '${NodePath.join(dir, installerName(version))}' -OutputType ConsoleApplication -IgnoreWarnings 3>$null`,
+    )
+    .join("; ");
+  const res = NodeChildProcess.spawnSync("powershell.exe", ["-NoProfile", "-Command", build], {
+    encoding: "utf8",
+  });
+  expect(res.status, `${res.stdout}${res.stderr}`).toBe(0);
+  appStubs = dir;
+  return dir;
+}
+afterAll(() => {
+  if (appStubs !== undefined) NodeFS.rmSync(appStubs, { recursive: true, force: true });
+});
+
 function makeFixture() {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jeongu-upd-"));
   const p = (rel: string) => NodePath.join(root, rel);
@@ -47,8 +79,16 @@ function makeFixture() {
   writeFile(p("profile/userdata/caches/run-diagnostics.sqlite-wal"), "trace-details-wal");
   const runnerLog = p("runner.log");
   const runner = p("fake-installer.cmd");
-  writeFile(runner, `@echo off\r\necho %~1^|%~2>>"${runnerLog}"\r\nexit /b 0\r\n`);
-  const exe = p("release/JeonGu-0.1.17-nightly.20261218.6400-x64.exe");
+  const stubs = appStubDir();
+  // Installs the program that reports the version in the installer's name.
+  writeFile(
+    runner,
+    `@echo off\r\necho %~1^|%~2>>"${runnerLog}"\r\ncopy /y "${stubs}\\%~nx1" "%~2\\JeonGu.exe" >nul\r\nexit /b %errorlevel%\r\n`,
+  );
+  const putApp = (version: string) =>
+    NodeFS.copyFileSync(NodePath.join(stubs, installerName(version)), p("install/JeonGu.exe"));
+  putApp(OLD);
+  const exe = p(`release/${installerName(NEW)}`);
   const exeHash = writeFile(exe, "jeongu-installer-6400");
   const receipt = p("wsb-receipt.txt");
   writeFile(
@@ -72,13 +112,14 @@ function makeFixture() {
     });
   const archive = (stamp: string, extra: Record<string, string | boolean | undefined> = {}) =>
     invoke({ ...dirs, ArchiveOnly: true, RunStamp: stamp, ...extra });
-  const rollback = (dir: string, stamp: string, extra: Record<string, boolean> = {}) =>
+  const rollback = (dir: string, stamp: string, extra: Record<string, string | boolean> = {}) =>
     invoke({
       Rollback: dir,
       ProfileDir: p("profile"),
       BackupRoot: p("backups"),
       InstallDir: p("install"),
       ArchiveRoot: p("archive"),
+      InstallerRunner: runner,
       RunStamp: stamp,
       ...extra,
     });
@@ -93,6 +134,7 @@ function makeFixture() {
     const mf = {
       schema: "jeongu-update/backup-manifest@1",
       createdUtc,
+      previousVersion: OLD,
       files: relativePaths.map((relativePath) => ({
         relativePath,
         bytes: Buffer.byteLength(body),
@@ -118,6 +160,12 @@ function makeFixture() {
     archive,
     rollback,
     seedBkp,
+    putApp,
+    appVersion: () => installedVersion(p("install/JeonGu.exe")),
+    installs: () =>
+      NodeFS.existsSync(runnerLog)
+        ? NodeFS.readFileSync(runnerLog, "utf8").trim().split(/\r?\n/).length
+        : 0,
   };
 }
 
@@ -402,6 +450,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
         };
         setHidden(gitPath, "+h");
         setHidden(markerPath, "+h");
+        writeFile(fx.p(`release/${installerName(OLD)}`), "jeongu-installer-6386");
 
         const upd = fx.update({ RunStamp: "20261230T052000Z" });
         expect(upd.code, upd.output).toBe(0);
@@ -472,6 +521,156 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
         expect(seededRb.output).toContain("ROLLBACK_SKIPPED_PROJECTS=4");
         expect(NodeFS.readFileSync(fx.p("profile/userdata/settings.json"), "utf8")).toBe('{"v":0}');
         expectProjectsUntouched();
+      } finally {
+        NodeFS.rmSync(fx.root, { recursive: true, force: true });
+      }
+    });
+
+    it("rolls the app back before its data, from the installer the update recorded", () => {
+      const fx = makeFixture();
+      try {
+        // Release cuts keep their installer one folder down.
+        const old = fx.p(`release/6386/${installerName(OLD)}`);
+        const oldHash = writeFile(old, "jeongu-installer-6386");
+        const upd = fx.update({ RunStamp: "20261231T010000Z" });
+        expect(upd.code, upd.output).toBe(0);
+        expect(upd.output).not.toMatch(/WARNING/);
+        const bkp = fx.p("backups/jeongu-backup-20261231T010000Z");
+        const mf = JSON.parse(NodeFS.readFileSync(NodePath.join(bkp, "MANIFEST.json"), "utf8"));
+        expect([mf.previousVersion, mf.previousInstaller]).toEqual([
+          OLD,
+          { path: old, sha256: oldHash },
+        ]);
+        expect(fx.appVersion()).toBe(NEW);
+        const migrated = writeFile(fx.p("profile/userdata/statev2.sqlite"), "sqlite-migrated");
+
+        const dry = fx.rollback(bkp, "20261231T010100Z", { WhatIf: true });
+        expect(dry.code, dry.output).toBe(0);
+        expect(dry.output).toContain(`DRY_RUN_ROLLBACK_INSTALLER=${old}`);
+        expect([fx.appVersion(), fx.fileSha("profile/userdata/statev2.sqlite")]).toEqual([
+          NEW,
+          migrated,
+        ]);
+
+        // An installer that fails, or leaves another version, must not reach the profile.
+        writeFile(fx.p("fail.cmd"), "@echo off\r\nexit /b 17\r\n");
+        writeFile(fx.p("noop.cmd"), "@echo off\r\nexit /b 0\r\n");
+        for (const [runner, reason] of [
+          ["fail.cmd", /exited with code 17[\s\S]*not\s+changed/i],
+          ["noop.cmd", /still reports[\s\S]*not\s+changed/i],
+        ] as const) {
+          const res = fx.rollback(bkp, "20261231T010200Z", { InstallerRunner: fx.p(runner) });
+          expect(res.code).not.toBe(0);
+          expect(res.output).toMatch(reason);
+          expect(fx.fileSha("profile/userdata/statev2.sqlite")).toBe(migrated);
+          expect(NodeFS.readdirSync(fx.p("archive"))).toEqual([]);
+        }
+
+        const rb = fx.rollback(bkp, "20261231T010300Z");
+        expect(rb.code, rb.output).toBe(0);
+        expect(rb.output).toContain(`ROLLBACK_APP_VERSION=${OLD}`);
+        expect(rb.output).toContain("ROLLBACK_FILES=2");
+        expect([fx.appVersion(), fx.fileSha("profile/userdata/statev2.sqlite")]).toEqual([
+          OLD,
+          fx.dbHash,
+        ]);
+
+        // A restore cut off partway: the app is back, one file is half written and one is gone.
+        writeFile(fx.p("profile/userdata/statev2.sqlite"), "sqli");
+        NodeFS.rmSync(fx.p("profile/userdata/settings.json"));
+        const installs = fx.installs();
+        const again = fx.rollback(bkp, "20261231T010400Z");
+        expect(again.code, again.output).toBe(0);
+        expect(fx.installs()).toBe(installs);
+        expect([
+          fx.fileSha("profile/userdata/statev2.sqlite"),
+          fx.fileSha("profile/userdata/settings.json"),
+        ]).toEqual([fx.dbHash, fx.cfgHash]);
+      } finally {
+        NodeFS.rmSync(fx.root, { recursive: true, force: true });
+      }
+    });
+
+    it("refuses a rollback whose earlier app cannot be proved, before changing anything", () => {
+      const fx = makeFixture();
+      try {
+        const old = fx.p(`release/${installerName(OLD)}`);
+        writeFile(old, "jeongu-installer-6386");
+        const upd = fx.update({ RunStamp: "20261231T020000Z" });
+        expect(upd.code, upd.output).toBe(0);
+        const bkp = fx.p("backups/jeongu-backup-20261231T020000Z");
+        const mfPath = NodePath.join(bkp, "MANIFEST.json");
+        const mf = JSON.parse(NodeFS.readFileSync(mfPath, "utf8"));
+        const before = fx.installs();
+        const refuses = (reason: RegExp, extra: Record<string, string> = {}) => {
+          const res = fx.rollback(bkp, "20261231T020100Z", extra);
+          expect(res.code).not.toBe(0);
+          expect(res.output).toMatch(reason);
+          expect([fx.appVersion(), fx.installs()]).toEqual([NEW, before]);
+          expect(fx.fileSha("profile/userdata/settings.json")).toBe(fx.cfgHash);
+          expect(NodeFS.readdirSync(fx.p("archive"))).toEqual([]);
+        };
+
+        writeFile(old, "changed since the update");
+        refuses(/SHA-256 mismatch/i);
+        refuses(/expected JeonGu-.*6386-x64\.exe/i, { RollbackInstallerPath: fx.exe });
+        NodeFS.renameSync(old, fx.p("moved.exe"));
+        refuses(/installer not found/i);
+        writeFile(mfPath, JSON.stringify({ ...mf, previousVersion: null }));
+        refuses(/does not say which JeonGu version/i);
+
+        // Backups from before installers were recorded need one named, with its own receipt.
+        writeFile(mfPath, JSON.stringify({ ...mf, previousInstaller: undefined }));
+        refuses(/-RollbackInstallerPath/);
+        const legacyHash = writeFile(old, "jeongu-installer-6386");
+        const receipts = fx.p("receipts");
+        NodeFS.mkdirSync(receipts);
+        const named = { RollbackInstallerPath: old, ReceiptDir: receipts };
+        refuses(/No passing WSB verification receipt/i, named);
+        writeFile(
+          NodePath.join(receipts, "WSB-SMOKE-RECEIPT-OLD.txt"),
+          `JEONGU_INSTALLER_SHA256=${legacyHash}\r\nOVERALL_PASS=True\r\nWSB_CLEAN_EXIT=True\r\n`,
+        );
+        const ok = fx.rollback(bkp, "20261231T020200Z", named);
+        expect(ok.code, ok.output).toBe(0);
+        expect(fx.appVersion()).toBe(OLD);
+      } finally {
+        NodeFS.rmSync(fx.root, { recursive: true, force: true });
+      }
+    });
+
+    it("keeps installers that kept backups name, and says when it finds none", () => {
+      const fx = makeFixture();
+      try {
+        const old = fx.p(`release/${installerName(OLD)}`);
+        const first = fx.update({ RunStamp: "20261231T030000Z" });
+        expect(first.code, first.output).toBe(0);
+        expect(first.output).toMatch(new RegExp(`WARNING=.*${OLD}.*-RollbackInstallerPath`));
+
+        fx.putApp(OLD);
+        const elsewhere = fx.p(`elsewhere/${installerName(OLD)}`);
+        const hash = writeFile(elsewhere, "jeongu-installer-6386");
+        const named = fx.update({
+          RunStamp: "20261231T030100Z",
+          PreviousInstallerPath: elsewhere,
+        });
+        expect(named.code, named.output).toBe(0);
+        const bkp = fx.p("backups/jeongu-backup-20261231T030100Z/MANIFEST.json");
+        expect(JSON.parse(NodeFS.readFileSync(bkp, "utf8")).previousInstaller).toEqual({
+          path: elsewhere,
+          sha256: hash,
+        });
+
+        fx.putApp(OLD);
+        writeFile(old, "jeongu-installer-6386");
+        const recorded = fx.update({ RunStamp: "20261231T030200Z" });
+        expect(recorded.code, recorded.output).toBe(0);
+        // Two newer cuts would push the recorded installer out of the two that are kept.
+        writeFile(fx.p(`release/${installerName("0.1.17-nightly.20261219.6500")}`), "6500");
+        writeFile(fx.p(`release/${installerName("0.1.17-nightly.20261220.6600")}`), "6600");
+        const kept = fx.archive("20261231T030300Z");
+        expect(kept.code, kept.output).toBe(0);
+        expect(NodeFS.existsSync(old)).toBe(true);
       } finally {
         NodeFS.rmSync(fx.root, { recursive: true, force: true });
       }

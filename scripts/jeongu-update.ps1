@@ -2,8 +2,10 @@
 param(
     [Parameter(ParameterSetName = 'Update')][string]$InstallerPath = '',
     [Parameter(ParameterSetName = 'Update')][string]$ReceiptPath = '',
-    [Parameter(ParameterSetName = 'Update')][string]$ReceiptDir = '',
+    [Parameter(ParameterSetName = 'Update')][string]$PreviousInstallerPath = '',
+    [Parameter(ParameterSetName = 'Update')][Parameter(ParameterSetName = 'Rollback')][string]$ReceiptDir = '',
     [Parameter(Mandatory = $true, ParameterSetName = 'Rollback')][string]$Rollback,
+    [Parameter(ParameterSetName = 'Rollback')][string]$RollbackInstallerPath = '',
     [Parameter(Mandatory = $true, ParameterSetName = 'Retention')][switch]$ArchiveOnly,
     [string]$ProfileDir = (Join-Path $env:USERPROFILE '.jeongu'),
     [string]$BackupRoot = (Join-Path $env:LOCALAPPDATA 'jeongu-profile-backups'),
@@ -130,6 +132,34 @@ function Assert-InstallerReady([string]$ExePath) {
     if (Test-Reparse $ExePath) { Stop-Fail "Refusing reparse point installer: $ExePath" }
     return (Get-Sha256Lower $ExePath)
 }
+function Get-InstalledVersion([string]$InstDir) {
+    $exe = Join-Path $InstDir 'JeonGu.exe'
+    if (Test-Path -LiteralPath $exe -PathType Leaf) { return [string](Get-Item -LiteralPath $exe).VersionInfo.FileVersion }
+    return ''
+}
+# Hashes an installer after checking that its name is the one built for $Version.
+function Assert-InstallerFor([string]$ExePath, [string]$Version) {
+    $sha = Assert-InstallerReady $ExePath
+    if ((Split-Path -Leaf $ExePath) -ine "JeonGu-$Version-x64.exe") { Stop-Fail "Wrong installer (expected JeonGu-$Version-x64.exe): $ExePath" }
+    return $sha
+}
+# Release cuts keep their installer one folder down, as in release/6774.6.
+function Find-ReleaseInstaller([string]$RelDir, [string]$Version) {
+    if (-not $Version -or -not (Test-Path -LiteralPath $RelDir -PathType Container)) { return '' }
+    $dirs = @($RelDir) + @(Get-ChildItem -LiteralPath $RelDir -Directory | Sort-Object Name | ForEach-Object { $_.FullName })
+    foreach ($dir in $dirs) {
+        $exe = Join-Path $dir "JeonGu-$Version-x64.exe"
+        if (-not (Test-Reparse $dir) -and (Test-Path -LiteralPath $exe -PathType Leaf) -and -not (Test-Reparse $exe)) { return $exe }
+    }
+    return ''
+}
+function Invoke-Installer([string]$ExePath) {
+    if (-not $InstallerRunner) { return [int](Start-Process -FilePath $ExePath -ArgumentList '/S' -Wait -PassThru).ExitCode }
+    if (-not (Test-Path -LiteralPath $InstallerRunner -PathType Leaf)) { Stop-Fail "InstallerRunner not found: $InstallerRunner" }
+    $global:LASTEXITCODE = 0
+    & $InstallerRunner $ExePath $InstallDir | Out-Host
+    if ($null -eq $LASTEXITCODE) { return 0 } else { return [int]$LASTEXITCODE }
+}
 function Find-WsbReceipt([string]$ExePath, [string]$ActualSha, [string]$RecDir) {
     if (-not $RecDir -or -not (Test-Path -LiteralPath $RecDir -PathType Container)) {
         Stop-Fail "WSB receipt directory not found: $RecDir. Pass -ReceiptPath explicitly."
@@ -184,7 +214,7 @@ function Get-ProfileFileList([string]$ProfDir) {
     }
     return @($files.ToArray() | Sort-Object RelativePath)
 }
-function Get-RetentionPlan([string]$BkpRoot, [string]$RelDir, [int]$Keep, [string]$PinnedExe, [string]$PendingBackup) {
+function Get-RetentionPlan([string]$BkpRoot, [string]$RelDir, [int]$Keep, [string]$PinnedExe, [string]$PendingBackup, [string]$PreviousExe = '') {
     $bkps = New-Object System.Collections.Generic.List[object]
     if (Test-Path -LiteralPath $BkpRoot -PathType Container) {
         foreach ($d in @(Get-ChildItem -LiteralPath $BkpRoot -Directory -Filter 'jeongu-backup-*')) {
@@ -194,11 +224,12 @@ function Get-RetentionPlan([string]$BkpRoot, [string]$RelDir, [int]$Keep, [strin
                 $ts = if ($p.PSObject.Properties['createdUtc'] -and $p.createdUtc) {
                     if ($p.createdUtc -is [DateTime]) { $p.createdUtc.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } else { [string]$p.createdUtc }
                 } else { '0' }
-                $bkps.Add([PSCustomObject]@{ Name = $d.Name; FullName = $d.FullName; SortKey = "$ts|$($d.Name)" })
+                $prev = if ($p.PSObject.Properties['previousInstaller'] -and $p.previousInstaller) { [string]$p.previousInstaller.path } else { '' }
+                $bkps.Add([PSCustomObject]@{ Name = $d.Name; FullName = $d.FullName; Previous = $prev; SortKey = "$ts|$($d.Name)" })
             }
         }
     }
-    if ($PendingBackup) { $bkps.Add([PSCustomObject]@{ Name = $PendingBackup; FullName = ''; SortKey = "9999-99-99T99:99:99Z|$PendingBackup" }) }
+    if ($PendingBackup) { $bkps.Add([PSCustomObject]@{ Name = $PendingBackup; FullName = ''; Previous = $PreviousExe; SortKey = "9999-99-99T99:99:99Z|$PendingBackup" }) }
     $sortedBkps = @($bkps.ToArray() | Sort-Object SortKey -Descending)
     $moveBkps = if ($sortedBkps.Count -gt $Keep) { @($sortedBkps | Select-Object -Skip $Keep | Where-Object { $_.FullName }) } else { @() }
 
@@ -207,9 +238,13 @@ function Get-RetentionPlan([string]$BkpRoot, [string]$RelDir, [int]$Keep, [strin
         $exes = @(Get-ChildItem -LiteralPath $RelDir -File -Filter 'JeonGu-*.exe' |
             ForEach-Object { [PSCustomObject]@{ File = $_; Norm = (Get-NormPath $_.FullName).ToLowerInvariant(); SortKey = (Get-ReleaseSortKey $_) } } |
             Sort-Object SortKey -Descending)
-        $pinnedNorm = if ($PinnedExe) { (Get-NormPath $PinnedExe).ToLowerInvariant() } else { '' }
+        # A kept backup cannot roll the app back without the installer it names.
+        $pinned = @($PinnedExe) + @($sortedBkps | Select-Object -First $Keep | ForEach-Object { $_.Previous })
         $kept = New-Object System.Collections.Generic.List[string]
-        if ($pinnedNorm -and ($exes | Where-Object { $_.Norm -eq $pinnedNorm })) { $kept.Add($pinnedNorm) }
+        foreach ($path in @($pinned | Where-Object { $_ })) {
+            $norm = (Get-NormPath $path).ToLowerInvariant()
+            if (-not $kept.Contains($norm) -and ($exes | Where-Object { $_.Norm -eq $norm })) { $kept.Add($norm) }
+        }
         foreach ($e in $exes) {
             if ($kept.Contains($e.Norm)) { continue }
             if ($kept.Count -lt $Keep) { $kept.Add($e.Norm); continue }
@@ -306,7 +341,28 @@ if ($PSCmdlet.ParameterSetName -eq 'Rollback') {
     }
     $preBatch = Join-Path $ArchiveRoot "$datePrefix-jeongu-pre-rollback-$RunStamp"
     if ($toArchive.Count -gt 0) { Assert-ArchiveReady $ArchiveRoot $preBatch }
-    if ($isDryRun) { Write-Output 'DRY_RUN=True'; Write-Output "DRY_RUN_ROLLBACK_FROM=$Rollback"; Write-Output "DRY_RUN_RESTORE_FILES=$($verified.Count)"; Write-Output "DRY_RUN_SKIPPED_PROJECTS=$skippedProjects"; exit 0 }
+    # An older app refuses a newer database and a newer app migrates an older one, so both go back together.
+    $prevVer = if ($mf.PSObject.Properties['previousVersion']) { [string]$mf.previousVersion } else { '' }
+    if ($prevVer -notmatch '^\d[0-9A-Za-z.-]*$') { Stop-Fail "The backup does not say which JeonGu version it belongs to, so nothing was changed: $mfPath" }
+    $appInstaller = ''
+    if ((Get-InstalledVersion $InstallDir) -ne $prevVer) {
+        $recorded = if ($mf.PSObject.Properties['previousInstaller']) { $mf.previousInstaller } else { $null }
+        $appInstaller = if ($RollbackInstallerPath) { $RollbackInstallerPath } elseif ($recorded) { [string]$recorded.path } else { '' }
+        if (-not $appInstaller) { Stop-Fail "The backup does not record the installer for JeonGu $prevVer, so nothing was changed. Name it with -RollbackInstallerPath." }
+        $appSha = Assert-InstallerFor $appInstaller $prevVer
+        if (-not $recorded) { [void](Find-WsbReceipt $appInstaller $appSha $ReceiptDir) }
+        elseif ($appSha -ine [string]$recorded.sha256) { Stop-Fail "Installer SHA-256 mismatch against the backup (actual=$appSha, recorded=$($recorded.sha256)): $appInstaller" }
+    }
+    if ($isDryRun) { Write-Output 'DRY_RUN=True'; Write-Output "DRY_RUN_ROLLBACK_APP_VERSION=$prevVer"; Write-Output "DRY_RUN_ROLLBACK_INSTALLER=$appInstaller"; Write-Output "DRY_RUN_ROLLBACK_FROM=$Rollback"; Write-Output "DRY_RUN_RESTORE_FILES=$($verified.Count)"; Write-Output "DRY_RUN_SKIPPED_PROJECTS=$skippedProjects"; exit 0 }
+    if ($appInstaller) {
+        Add-Log "ROLLBACK_INSTALLER=$appInstaller"
+        $retry = 'The profile and the backup were not changed. Run the same rollback again.'
+        $instExit = Invoke-Installer $appInstaller
+        if ($instExit -ne 0) { Stop-Fail "The JeonGu $prevVer installer exited with code $instExit. $retry" }
+        $nowVer = Get-InstalledVersion $InstallDir
+        if ($nowVer -ne $prevVer) { Stop-Fail "JeonGu.exe still reports '$nowVer' after installing $prevVer. $retry" }
+        Assert-JeonGuNotRunning $InstallDir
+    }
     if ($toArchive.Count -gt 0) {
         New-Item -ItemType Directory -Path $preBatch | Out-Null
         $archRecs = New-Object System.Collections.Generic.List[object]
@@ -320,7 +376,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Rollback') {
         Write-JsonAtomic (Join-Path $preBatch 'MANIFEST.json') ([ordered]@{ schema = 'jeongu-update/pre-rollback-manifest@1'; createdUtc = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ'); files = $archRecs.ToArray() })
     }
     foreach ($v in $verified) { Copy-Verified $v.Src $v.Dst $v.Sha256 $v.Bytes }
-    Write-Out 'ROLLBACK_OK=True'; Write-Out "ROLLBACK_FILES=$($verified.Count)"; Write-Out "ROLLBACK_SKIPPED_PROJECTS=$skippedProjects"
+    Write-Out 'ROLLBACK_OK=True'; Write-Out "ROLLBACK_APP_VERSION=$prevVer"; Write-Out "ROLLBACK_FILES=$($verified.Count)"; Write-Out "ROLLBACK_SKIPPED_PROJECTS=$skippedProjects"
     if ($script:logReady) { Write-Out "LOG_FILE=$($script:logPath)"; Save-RunLog }
     exit 0
 }
@@ -335,10 +391,14 @@ $exeSha = Verify-WsbReceipt $InstallerPath $ReceiptPath $actualSha
 Add-Log "INSTALLER=$InstallerPath"
 Add-Log "RECEIPT=$ReceiptPath"
 Add-Log "INSTALLER_SHA256=$exeSha"
+$prevVer = Get-InstalledVersion $InstallDir
+$prevInstaller = if ($PreviousInstallerPath) { $PreviousInstallerPath } else { Find-ReleaseInstaller $ReleaseDir $prevVer }
+$prevSha = if ($prevInstaller) { Assert-InstallerFor $prevInstaller $prevVer } else { '' }
+if ($prevVer -and -not $prevInstaller) { Write-Out "WARNING=No installer for the current JeonGu $prevVer is in $ReleaseDir. Rolling back from this backup will need -RollbackInstallerPath." }
 $profileFiles = @(Get-ProfileFileList $ProfileDir)
 $backupName = "jeongu-backup-$RunStamp"; $backupDir = Join-Path $BackupRoot $backupName
 if (Test-Path -LiteralPath $backupDir) { Stop-Fail "Backup destination already exists: $backupDir" }
-$retPlan = Get-RetentionPlan $BackupRoot $ReleaseDir $KeepLast $InstallerPath $backupName
+$retPlan = Get-RetentionPlan $BackupRoot $ReleaseDir $KeepLast $InstallerPath $backupName $prevInstaller
 $retBatch = Join-Path $ArchiveRoot "$datePrefix-jeongu-retention-$RunStamp"
 if ((@($retPlan.Backups).Count + @($retPlan.Releases).Count) -gt 0) { Assert-ArchiveReady $ArchiveRoot $retBatch }
 if ($isDryRun) {
@@ -352,22 +412,14 @@ foreach ($f in $profileFiles) {
     Copy-Verified $f.FullPath (Join-Path $backupDir ($f.RelativePath.Replace('/', '\'))) $srcSha ([int64]$srcItem.Length)
     $manifestFiles.Add([ordered]@{ relativePath = $f.RelativePath; bytes = [int64]$srcItem.Length; sha256 = $srcSha })
 }
-$installedExe = Join-Path $InstallDir 'JeonGu.exe'
-$prevVer = if (Test-Path -LiteralPath $installedExe -PathType Leaf) { [string](Get-Item -LiteralPath $installedExe).VersionInfo.FileVersion } else { $null }
 Write-JsonAtomic (Join-Path $backupDir 'MANIFEST.json') ([ordered]@{
-    schema = 'jeongu-update/backup-manifest@1'; createdUtc = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ'); previousVersion = $prevVer
+    schema = 'jeongu-update/backup-manifest@1'; createdUtc = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ'); previousVersion = if ($prevVer) { $prevVer } else { $null }
+    previousInstaller = if ($prevInstaller) { [ordered]@{ path = Get-NormPath $prevInstaller; sha256 = $prevSha } } else { $null }
     profileDir = Get-NormPath $ProfileDir; installDir = Get-NormPath $InstallDir; excludedDirs = [object[]]@($excludedDirs)
     targetInstaller = [ordered]@{ path = Get-NormPath $InstallerPath; sha256 = $exeSha; receiptPath = Get-NormPath $ReceiptPath }
     files = $manifestFiles.ToArray()
 })
-if ($InstallerRunner) {
-    if (-not (Test-Path -LiteralPath $InstallerRunner -PathType Leaf)) { Stop-Fail "InstallerRunner not found: $InstallerRunner" }
-    $global:LASTEXITCODE = 0
-    & $InstallerRunner $InstallerPath $InstallDir
-    $instExit = if ($null -eq $LASTEXITCODE) { 0 } else { [int]$LASTEXITCODE }
-} else {
-    $instExit = [int](Start-Process -FilePath $InstallerPath -ArgumentList '/S' -Wait -PassThru).ExitCode
-}
+$instExit = Invoke-Installer $InstallerPath
 if ($instExit -ne 0) { Stop-Fail "Installer exited with code $instExit. Pre-install backup preserved at $backupDir. Rollback: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/jeongu-update.ps1 -Rollback `"$backupDir`"" }
 Invoke-ArchiveRetention (Get-RetentionPlan $BackupRoot $ReleaseDir $KeepLast $InstallerPath '') $ArchiveRoot $retBatch $false
 Write-Out "RECEIPT_PATH=$ReceiptPath"; Write-Out "BACKUP_DIR=$backupDir"; Write-Out "LOG_FILE=$($script:logPath)"; Write-Out 'UPDATE_OK=True'
