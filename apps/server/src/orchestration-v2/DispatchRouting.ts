@@ -6,7 +6,7 @@ import * as U from "@t3tools/shared/usageLimits";
 
 import * as DispatchPolicy from "./DispatchPolicy.ts";
 import { compareQuota, type QuotaSummary, summarizeProviderQuota } from "./DispatchQuota.ts";
-import { type Family, familyOf } from "./ProposalGate.ts";
+import { authorFamilyOf, type Family, familyOf } from "./ProposalGate.ts";
 
 interface RoutingInput {
   readonly providers: ReadonlyArray<ServerProvider>;
@@ -134,8 +134,11 @@ export function computeReviewRouting(
     const slug = U.findCatalogModel(provider?.models ?? [], model)?.slug ?? model;
     // Antigravity serves several families, so only the model can tell which one runs.
     const mixed = provider?.driver === "antigravity" || model === ANTIGRAVITY_DEFAULT_MODEL;
-    const resolved = mixed ? modelFamily(slug) : familyOf(provider?.driver, instanceId, slug);
-    return [resolved, familyOf(null, instanceId, model)];
+    const [driver, account] = mixed ? [null, null] : [provider?.driver ?? null, instanceId];
+    return [
+      authorFamilyOf({ provider: driver, providerInstanceId: account, model: slug }),
+      authorFamilyOf({ provider: null, providerInstanceId: instanceId, model }),
+    ];
   };
   const authorFamilies = new Set(typeof author === "string" ? [author] : familiesOf(author));
   // `proposalReview` refuses every reviewer when it cannot tell the author's family.

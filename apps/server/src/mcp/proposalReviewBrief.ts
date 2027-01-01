@@ -99,12 +99,19 @@ export const assembleProposalReviewBrief = Effect.fn("proposalReviewBrief.assemb
   if (input.changesSummary && !input.priorDraftPath) {
     return yield* refuse("proposalReview.changesSummary needs priorDraftPath.");
   }
-  const [author, reviewer] = [options.author, options.reviewer].map(({ instanceId, model }) =>
-    ProposalGate.familyOf(null, instanceId, model),
-  );
-  if (!reviewer || (!options.allowSameFamily && (!author || author === reviewer))) {
+  const refOf = ({ instanceId, model }: ModelSelection) => ({
+    provider: null,
+    providerInstanceId: instanceId,
+    model,
+  });
+  const [from, to] = [refOf(options.author), refOf(options.reviewer)];
+  const author = ProposalGate.authorFamilyOf(from);
+  const reviewer = ProposalGate.familyOf(null, to.providerInstanceId, to.model);
+  if (!reviewer || (!options.allowSameFamily && !ProposalGate.canCrossReview(from, to))) {
     return yield* refuse(
-      `SAME_FAMILY: The review policy refuses this reviewer (author: ${author ?? "unknown"}, reviewer: ${reviewer ?? "unknown"}). Set \`target\` to a model from another family.`,
+      author === null && reviewer
+        ? `SAME_FAMILY: ${ProposalGate.UNNAMED_AUTHOR}`
+        : `SAME_FAMILY: The review policy refuses this reviewer (author: ${author ?? "unknown"}, reviewer: ${reviewer ?? "unknown"}). Set \`target\` to a Claude, Codex or Gemini model from another family.`,
     );
   }
   const read = (field: "draftPath" | "priorDraftPath", path: string) =>

@@ -99,6 +99,7 @@ const ag = (used: number, model = "gemini") =>
 const mixed = account("antigravity", "antigravity", ["gemini", "claude"], weekly(0, 23, "3p-w"));
 const thread = { instanceId: "antigravity", model: "antigravity-default" } as never;
 const work = { instanceId: "work", model: "antigravity-default" } as never;
+const local = { instanceId: "pi", model: "llama-local/muse-glimmer-1.5-30b" } as never;
 const opaque = account("antigravity", "antigravity", ["Orchestrator (Neon)"], weekly(0));
 const only = (provider: ServerProvider, effort: string) => {
   const select = { id: "effort", type: "select", options: [{ id: effort }] };
@@ -143,6 +144,7 @@ it.each<readonly [string, Review["author"], Review["policy"], ServerProvider[], 
   ["an unread author", thread, undefined, [account("antigravity", "antigravity", []), cx(40)], ""],
   ["an unnamed author", work, undefined, [account("work", "antigravity", ["claude"]), cx(0)], ""],
   ["an opaque author", thread, undefined, [opaque, cx(0)], ""],
+  ["a local author", local, undefined, [cx(40), cl(50)], "null cx gpt-a null"],
   ["nobody left", "claude", undefined, [mixed, cx(100)], ""],
   ["restricted models", "gemini", restricted, [cx(0), cl(0), mixed], ""],
   ["most left", "claude", tiers, [cx(50), ag(10)], "1 ag gemini low, 3 ag gemini low"],

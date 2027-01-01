@@ -86,6 +86,8 @@ export type GateCode =
   | "INVALID_SCHEMA_CUTOFF";
 
 export type Family = "claude" | "codex" | "gemini";
+/** A named model outside the three families can ask for a review, but never give one. */
+export type AuthorFamily = Family | "other";
 export type Verdict = "ACCEPT" | "ACCEPT WITH CHANGES" | "REJECT";
 
 /** Python's `str` whitespace (`\s`), which differs from JavaScript's: it has U+001C-U+001F and U+0085 but not U+FEFF. */
@@ -675,6 +677,46 @@ export function familyOf(
   return null;
 }
 
+const AUTHOR_ALIASES: ReadonlyArray<readonly [RegExp, Family]> = [
+  [/(?:^|[^a-z])(?:opus|sonnet|haiku|fable)(?![a-z])/u, "claude"],
+  [/chatgpt/u, "codex"],
+  [/gemma/u, "gemini"],
+];
+/** Names that do not say which model runs. */
+const OPAQUE_MODEL_RE = /^(?:auto|unknown)?$|^orchestrator(?![a-z])|(?:^|[-_])default$/u;
+const modelTail = (model: string | null) =>
+  (model ?? "").trim().toLowerCase().split("/").at(-1) ?? "";
+const isOpaque = (tail: string) => tail.split(":").some((part) => OPAQUE_MODEL_RE.test(part));
+
+export const UNNAMED_AUTHOR =
+  "JeonGu cannot tell which model this thread runs on. Select a named model for it, then start a new review.";
+
+export type ModelRef = Pick<ReviewRun, "provider" | "providerInstanceId" | "model">;
+
+/** `null` when the name could hide any model, so its own family might end up reviewing it. */
+export function authorFamilyOf({
+  provider,
+  providerInstanceId,
+  model,
+}: ModelRef): AuthorFamily | null {
+  const tail = modelTail(model);
+  return (
+    familyOf(null, null, model) ??
+    AUTHOR_ALIASES.find(([pattern]) => pattern.test(tail))?.[1] ??
+    familyOf(provider, providerInstanceId, null) ??
+    (isOpaque(tail) ? null : "other")
+  );
+}
+
+/** Whether `reviewer` comes from one of the three families, and not from the author's. */
+export function canCrossReview(author: ModelRef, reviewer: ModelRef) {
+  const from = authorFamilyOf(author);
+  const to = familyOf(reviewer.provider, reviewer.providerInstanceId, reviewer.model);
+  if (from === null || to === null || from === to) return false;
+  const tail = modelTail(author.model);
+  return isOpaque(tail) || tail !== modelTail(reviewer.model);
+}
+
 /** The final standalone `VERDICT:` line must strictly match; earlier verdicts never override a malformed final one. */
 export function parseVerdict(assistantText: string | null | undefined): Verdict | null {
   if (!assistantText) return null;
@@ -1254,13 +1296,8 @@ export interface Classified {
 export const reviewerFamily = (record: ReviewRecord) =>
   familyOf(record.provider, record.providerInstanceId, record.model);
 
-export const isCrossFamily = (record: ReviewRecord) => {
-  const reviewer = reviewerFamily(record);
-  const parent = record.parentRun;
-  const author =
-    parent === null ? null : familyOf(parent.provider, parent.providerInstanceId, parent.model);
-  return reviewer !== null && author !== null && reviewer !== author;
-};
+export const isCrossFamily = (record: ReviewRecord) =>
+  record.parentRun !== null && canCrossReview(record.parentRun, record);
 
 /** True for a delegated review child in a distinct thread with a known reviewer family. */
 export const isFreshContextReview = (record: ReviewRecord) =>
@@ -1980,9 +2017,14 @@ export const checkDraftText: (
     );
   }
   if (cls.acceptedSame.length > 0) {
+    const unnamed = cls.acceptedSame.every(
+      ({ parentRun }) => parentRun !== null && authorFamilyOf(parentRun) === null,
+    );
     return blocked(
       "SAME_FAMILY",
-      `BLOCKED: SAME_FAMILY ${DASH} Matching review(s) ${ids(cls.acceptedSame).join(",")} ran on the same model family as the dispatching run.`,
+      unnamed
+        ? `BLOCKED: SAME_FAMILY ${DASH} Matching review(s) ${ids(cls.acceptedSame).join(",")} do not count. ${UNNAMED_AUTHOR}`
+        : `BLOCKED: SAME_FAMILY ${DASH} Matching review(s) ${ids(cls.acceptedSame).join(",")} ran on the same model family as the dispatching run.`,
       cls.acceptedSame,
     );
   }

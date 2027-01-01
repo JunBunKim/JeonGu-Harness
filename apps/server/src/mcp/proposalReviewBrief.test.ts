@@ -38,6 +38,65 @@ const review = (id: string, task: string, assistantText: string): ProposalGate.R
 };
 
 it.layer(NodeServices.layer)("assembleProposalReviewBrief", (it) => {
+  it.effect("lets a local model ask for a review, and never lets it give one", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const draftPath = `${root}/1.md`;
+      yield* fs.writeFileString(draftPath, one);
+      const glimmer = "llama-local/muse-glimmer-1.5-30b";
+      const [claude, codex, gemini] = ["claude-opus-5-6", "gpt-6.3-astra", "gemini-4-neon"];
+      const outcome = Effect.fn(function* (author: string, reviewer: string, account = "any") {
+        const instanceId = ProviderInstanceId.make(account);
+        const started = yield* assembleProposalReviewBrief(
+          { draftPath, question: "Is it sound?" },
+          {
+            roots: [root],
+            lookup: () => Effect.succeed([]),
+            allowSameFamily: false,
+            author: on(author),
+            reviewer: { instanceId, model: reviewer },
+          },
+        ).pipe(
+          Effect.as("starts"),
+          Effect.catch(({ message }) => Effect.succeed(message)),
+        );
+        const task = `PROPOSAL_SHA256: ${ProposalGate.canonicalSha256(one)}`;
+        const accepted = review("r", task, "VERDICT: ACCEPT");
+        const record = {
+          ...accepted,
+          providerInstanceId: account,
+          model: reviewer,
+          parentRun: { ...accepted.parentRun!, model: author },
+        };
+        const gate = yield* ProposalGate.checkDraftText(one, () => Effect.succeed([record]));
+        return [started, gate.code, gate.line] as const;
+      });
+      for (const reviewer of [claude, codex, gemini]) {
+        const [started, code] = yield* outcome(glimmer, reviewer);
+        assert.deepStrictEqual([started, code], ["starts", "READY"], reviewer);
+      }
+      for (const [author, reviewer, account] of [
+        [claude, glimmer],
+        [glimmer, glimmer],
+        [glimmer, "qwen3-30b"],
+        [glimmer, "muse-glimmer-1.5-30b", "codex"],
+        ["cursor/opus-4.6-thinking", claude],
+        ["chatgpt-4o-latest", codex],
+        ["llama-local/gemma-3-27b", gemini],
+      ] as const) {
+        const [started, code] = yield* outcome(author, reviewer, account);
+        assert.include(started, "SAME_FAMILY", `${author} by ${reviewer}`);
+        assert.strictEqual(code, "SAME_FAMILY", `${author} by ${reviewer}`);
+      }
+      for (const author of ["openrouter/auto", "antigravity-default", "Orchestrator (Neon)"]) {
+        const [started, code, line] = yield* outcome(author, claude);
+        assert.strictEqual(code, "SAME_FAMILY", author);
+        for (const text of [started, line]) assert.include(text, "cannot tell which model", author);
+      }
+    }),
+  );
+
   it.effect("briefs two rounds the gate credits to the right draft, and refuses the rest", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
