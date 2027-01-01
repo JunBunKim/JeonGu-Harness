@@ -18,6 +18,7 @@ describe("jeonguBrand", () => {
       cliName: "jeongu",
       disableAutoUpdateByDefault: true,
       skipFirstLaunchCliPathInstall: true,
+      offersWrapped: false,
     });
   });
 

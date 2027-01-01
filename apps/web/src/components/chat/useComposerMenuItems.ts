@@ -20,6 +20,7 @@ import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/
 import type { PullRequestListInput } from "@t3tools/contracts/pullRequest";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
+import { JEONGU_BRAND } from "@t3tools/shared/jeonguBrand";
 import {
   composerPullRequestsFromLinks,
   filterComposerPullRequestMatches,
@@ -290,13 +291,17 @@ export function useComposerMenuItems({
           label: "/model",
           description: messages(MODEL_COMMAND_DESCRIPTION),
         },
-        {
-          id: "slash:wrapped",
-          type: "slash-command",
-          command: "wrapped",
-          label: "/wrapped",
-          description: messages(WRAPPED_COMMAND_DESCRIPTION),
-        },
+        ...(JEONGU_BRAND.offersWrapped
+          ? ([
+              {
+                id: "slash:wrapped",
+                type: "slash-command",
+                command: "wrapped",
+                label: "/wrapped",
+                description: messages(WRAPPED_COMMAND_DESCRIPTION),
+              },
+            ] as const)
+          : []),
         ...(secretAvailable
           ? ([
               {

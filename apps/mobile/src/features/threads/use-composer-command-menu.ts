@@ -26,6 +26,7 @@ const EMPTY_THREAD_SHELLS: ReadonlyArray<EnvironmentThreadShell> = [];
 const EMPTY_ENVIRONMENTS: ReadonlyArray<ComposerEnvironmentCandidate> = [];
 const EMPTY_PROJECTS: ReadonlyArray<ComposerProjectCandidate> = [];
 const NO_LINKED_ENVIRONMENTS: ReadonlyMap<EnvironmentId, string> = new Map();
+import { JEONGU_BRAND } from "@t3tools/shared/jeonguBrand";
 import {
   formatComposerContextReference,
   isInsideMarkdownCode,
@@ -530,7 +531,7 @@ export function useComposerCommandMenu({
           offersFreshSession: onFreshSession !== undefined,
           offersSideChat,
           offersSecret: onAddSecret !== undefined,
-          offersWrapped: onOpenWrapped !== undefined,
+          offersWrapped: JEONGU_BRAND.offersWrapped && onOpenWrapped !== undefined,
           selectedProviderStatus: selectedProviderStatus
             ? {
                 ...selectedProviderStatus,

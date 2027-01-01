@@ -12,6 +12,8 @@ export interface JeonGuBrandConfig {
   readonly cliName: string;
   readonly disableAutoUpdateByDefault: boolean;
   readonly skipFirstLaunchCliPathInstall: boolean;
+  /** Whether anything in the apps leads to upstream's yearly Wrapped page. */
+  readonly offersWrapped: boolean;
 }
 
 export const JEONGU_BRAND: JeonGuBrandConfig = {
@@ -28,6 +30,7 @@ export const JEONGU_BRAND: JeonGuBrandConfig = {
   cliName: "jeongu",
   disableAutoUpdateByDefault: true,
   skipFirstLaunchCliPathInstall: true,
+  offersWrapped: false,
 };
 
 export const INHERITED_T3_ENV_KEYS = [

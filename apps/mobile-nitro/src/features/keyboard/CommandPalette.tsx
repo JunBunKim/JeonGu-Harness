@@ -23,6 +23,7 @@ import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@t3tools/contracts/keybindings";
+import { JEONGU_BRAND } from "@t3tools/shared/jeonguBrand";
 import {
   foldSearchQuery,
   isMessageWordMatch,
@@ -478,13 +479,17 @@ function OpenCommandPaletteContent() {
         searchTerms: ["widget"],
         run: () => openAppLink({ kind: "settings", screen: { name: "HomeWidgets" } }),
       },
-      {
-        key: "wrapped",
-        kind: "action",
-        title: m(msg("Open Wrapped 2026")),
-        searchTerms: ["wrapped", "year", "recap", "review", "stats", "share"],
-        run: () => openAppLink({ kind: "wrapped" }),
-      },
+      ...(JEONGU_BRAND.offersWrapped
+        ? [
+            {
+              key: "wrapped",
+              kind: "action" as const,
+              title: m(msg("Open Wrapped 2026")),
+              searchTerms: ["wrapped", "year", "recap", "review", "stats", "share"],
+              run: () => openAppLink({ kind: "wrapped" }),
+            },
+          ]
+        : []),
       {
         key: "usage",
         kind: "action",
