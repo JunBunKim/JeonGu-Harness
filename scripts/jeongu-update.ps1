@@ -1,7 +1,7 @@
 [CmdletBinding(SupportsShouldProcess = $true, DefaultParameterSetName = 'Update')]
 param(
     [Parameter(ParameterSetName = 'Update')][string]$InstallerPath = '',
-    [Parameter(ParameterSetName = 'Update')][string]$ReceiptPath = '',
+    [Parameter(ParameterSetName = 'Update')][Parameter(ParameterSetName = 'Rollback')][string]$ReceiptPath = '',
     [Parameter(ParameterSetName = 'Update')][string]$PreviousInstallerPath = '',
     [Parameter(ParameterSetName = 'Update')][Parameter(ParameterSetName = 'Rollback')][string]$ReceiptDir = '',
     [Parameter(Mandatory = $true, ParameterSetName = 'Rollback')][string]$Rollback,
@@ -145,7 +145,7 @@ function Assert-InstallerFor([string]$ExePath, [string]$Version) {
 }
 # Release cuts keep their installer one folder down, as in release/6774.6.
 function Find-ReleaseInstaller([string]$RelDir, [string]$Version) {
-    if (-not $Version -or -not (Test-Path -LiteralPath $RelDir -PathType Container)) { return '' }
+    if (-not $Version -or -not (Test-Path -LiteralPath $RelDir -PathType Container) -or (Test-Reparse $RelDir)) { return '' }
     $dirs = @($RelDir) + @(Get-ChildItem -LiteralPath $RelDir -Directory | Sort-Object Name | ForEach-Object { $_.FullName })
     foreach ($dir in $dirs) {
         $exe = Join-Path $dir "JeonGu-$Version-x64.exe"
@@ -350,8 +350,10 @@ if ($PSCmdlet.ParameterSetName -eq 'Rollback') {
         $appInstaller = if ($RollbackInstallerPath) { $RollbackInstallerPath } elseif ($recorded) { [string]$recorded.path } else { '' }
         if (-not $appInstaller) { Stop-Fail "The backup does not record the installer for JeonGu $prevVer, so nothing was changed. Name it with -RollbackInstallerPath." }
         $appSha = Assert-InstallerFor $appInstaller $prevVer
-        if (-not $recorded) { [void](Find-WsbReceipt $appInstaller $appSha $ReceiptDir) }
-        elseif ($appSha -ine [string]$recorded.sha256) { Stop-Fail "Installer SHA-256 mismatch against the backup (actual=$appSha, recorded=$($recorded.sha256)): $appInstaller" }
+        if (-not $recorded) {
+            if (-not $ReceiptPath) { $ReceiptPath = Find-WsbReceipt $appInstaller $appSha $ReceiptDir }
+            [void](Verify-WsbReceipt $appInstaller $ReceiptPath $appSha)
+        } elseif ($appSha -ine [string]$recorded.sha256) { Stop-Fail "Installer SHA-256 mismatch against the backup (actual=$appSha, recorded=$($recorded.sha256)): $appInstaller" }
     }
     if ($isDryRun) { Write-Output 'DRY_RUN=True'; Write-Output "DRY_RUN_ROLLBACK_APP_VERSION=$prevVer"; Write-Output "DRY_RUN_ROLLBACK_INSTALLER=$appInstaller"; Write-Output "DRY_RUN_ROLLBACK_FROM=$Rollback"; Write-Output "DRY_RUN_RESTORE_FILES=$($verified.Count)"; Write-Output "DRY_RUN_SKIPPED_PROJECTS=$skippedProjects"; exit 0 }
     if ($appInstaller) {

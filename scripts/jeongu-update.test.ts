@@ -627,10 +627,23 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
         NodeFS.mkdirSync(receipts);
         const named = { RollbackInstallerPath: old, ReceiptDir: receipts };
         refuses(/No passing WSB verification receipt/i, named);
+        refuses(/SHA-256 mismatch against WSB receipt/i, {
+          ...named,
+          ReceiptPath: fx.p("wsb-receipt.txt"),
+        });
+        // Receipts can live outside the folder that is searched.
+        const receipt = fx.p("old-cut/receipt.txt");
         writeFile(
-          NodePath.join(receipts, "WSB-SMOKE-RECEIPT-OLD.txt"),
+          receipt,
           `JEONGU_INSTALLER_SHA256=${legacyHash}\r\nOVERALL_PASS=True\r\nWSB_CLEAN_EXIT=True\r\n`,
         );
+        const byPath = fx.rollback(bkp, "20261231T020150Z", {
+          ...named,
+          ReceiptPath: receipt,
+          WhatIf: true,
+        });
+        expect(byPath.code, byPath.output).toBe(0);
+        NodeFS.renameSync(receipt, NodePath.join(receipts, "WSB-SMOKE-RECEIPT-OLD.txt"));
         const ok = fx.rollback(bkp, "20261231T020200Z", named);
         expect(ok.code, ok.output).toBe(0);
         expect(fx.appVersion()).toBe(OLD);
