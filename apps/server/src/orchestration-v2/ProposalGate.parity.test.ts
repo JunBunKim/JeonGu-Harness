@@ -17,7 +17,8 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as ProposalGate from "./ProposalGate.ts";
 
 const STORE =
-  process.env.T3_PROPOSAL_GATE_STORE ?? "C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-memory";
+  process.env.T3_PROPOSAL_GATE_STORE ??
+  NodePath.join(NodeOS.homedir(), "Documents", "UNIFIED AI DOCUMENTS", "T3-memory");
 const GATE_SCRIPT = NodePath.join(STORE, "t3-setup", "proposal-gate", "proposal_gate.py");
 const HARNESS = NodePath.join(import.meta.dirname, "..", "..", "testkit", "proposalGateParity.py");
 
@@ -567,7 +568,7 @@ const CANON_PATHS: ReadonlyArray<string | null> = [
   "   ",
   "`\"'  '`",
   "C:\\Users\\Junny\\Docs\\..\\Reports\\PROPOSAL.md",
-  "c:/users/junny/reports/proposal.md",
+  "c:/users/casey/reports/proposal.md",
   "`C:/Users/Junny/Reports/./PROPOSAL.md`",
   "'C:\\Users\\Junny\\Reports\\PROPOSAL.md'",
   '"C:/Users/Junny/Reports/a/b/..//PROPOSAL.md"',
@@ -2182,7 +2183,7 @@ describe.skipIf(!NodeFS.existsSync(GATE_SCRIPT))("ProposalGate matches proposal_
           fuzzIsoDates.push(`${year}-${month}-${dd}${sep}${hh}:05:09${frac}${tz}`);
           const pRoot = pick([
             "C:\\Users\\Junny",
-            "c:/users/junny",
+            "c:/users/casey",
             "./rel",
             "",
             "C:",

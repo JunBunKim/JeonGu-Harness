@@ -5208,11 +5208,11 @@ describe("AntigravityAdapter Interrogate violation detector", () => {
             u.tcu("r1", "completed"),
             u.tc(
               "r2",
-              "Read /C:/Users/junny/.shared-skills/skills/engineering-principles/SKILL.md",
+              "Read /C:/Users/casey/.shared-skills/skills/engineering-principles/SKILL.md",
               "read",
               "in_progress",
               {
-                Path: "C:\\Users\\junny\\.shared-skills\\skills\\engineering-principles\\SKILL.md",
+                Path: "C:\\Users\\casey\\.shared-skills\\skills\\engineering-principles\\SKILL.md",
               },
             ),
             u.tcu("r2", "completed", { rawInput: {} }),

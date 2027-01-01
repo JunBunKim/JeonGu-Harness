@@ -21,7 +21,7 @@ param(
     [Parameter(Mandatory = $true)]
     [int]$ExpectedMainDatabaseVersion,
 
-    [string]$T3InstallerPath = "C:\Users\junny\Downloads\T3-Code-0.1.15-nightly.20261206.5799-x64.exe",
+    [string]$T3InstallerPath = (Join-Path $env:USERPROFILE "Downloads\T3-Code-0.1.15-nightly.20261206.5799-x64.exe"),
 
     [string]$ReceiptPath = "",
 

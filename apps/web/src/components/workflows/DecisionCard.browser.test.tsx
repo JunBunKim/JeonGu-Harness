@@ -212,7 +212,7 @@ describe("DecisionCard", () => {
     await userEvent.keyboard("{Escape}");
   });
 
-  it("passes 120-step seeded UI interaction property test on real 30 KB f2e1 fixture (Item 6)", async () => {
+  it("passes 120-step seeded UI interaction property test on a large fixture (Item 6)", async () => {
     const decision = parseDecisionCardData({ data: { decision: f2e1Fixture.decision } })!;
     for (const item of decision.items) {
       for (const src of item.sources) {

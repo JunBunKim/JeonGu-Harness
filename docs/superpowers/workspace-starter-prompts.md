@@ -59,5 +59,3 @@ Is this worth continuing? Give me your verdict first, including what it depends 
 - **Settle this thread** reports what is open and settles only when nothing is. It does not finish old side requests or another thread's work.
 - The proof prompt neither orders fixes nor predicts whether a result survives the next update.
 - **Hand off this task to a fresh thread**, **Use existing tools and prior work**, **Check this was cross-reviewed**, **Verify your last report**, **Show open work and pending decisions**, **Audit this workspace**, **Clean up conflicting instructions** and **Plan a file reorganization** were retired: the sample held one message between the last four, and agents already hand off at milestones and when a thread grows long.
-
-[Draft, evidence and the owner's decision](C:/Users/junny/Documents/T3-memory/t3-setup/reports/nightly-update-20261208/starter-prompts/DRAFT.md) · [Codex review](t3-thread://v2/cd801020-428d-4f15-85aa-be6f86e9a07c/thread:delegated-task:command%3Amcp%3A80dae0b0-40a8-4221-8281-e34444344586%3Adelegate-task%3Ae67d2323-432e-4960-b595-539a4402c45a)

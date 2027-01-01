@@ -61,7 +61,7 @@ function independentSafePathOracle(candidate: string): boolean {
 }
 
 describe("parseDecisionCardData", () => {
-  it("parses the real 30 KB f2e1 payload with exact counts and zero 32-hex IDs", () => {
+  it("parses a large payload with exact counts and zero 32-hex IDs", () => {
     const parsed = parseDecisionCardData({ data: { decision: f2e1Fixture.decision } });
     expect(parsed).not.toBeNull();
     expect(parsed!.counts).toEqual({
@@ -183,7 +183,7 @@ describe("parseDecisionCardData", () => {
 
 describe("isSafeRelativeSourcePath & buildSafeSourceTarget", () => {
   it("accepts clean project-relative paths and rejects traversal, rooted, drive, UNC, and URL-encoded escapes", () => {
-    expect(isSafeRelativeSourcePath("beats/tennis-after-pop/PICKUP.md")).toBe(true);
+    expect(isSafeRelativeSourcePath("areas/north-bed/PICKUP.md")).toBe(true);
     expect(buildSafeSourceTarget("C:/pilot/project", "beats/PICKUP.md", "quote")).toEqual({
       path: "C:/pilot/project/beats/PICKUP.md",
       cwd: "C:/pilot/project",

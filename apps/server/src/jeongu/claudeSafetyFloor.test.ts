@@ -14,11 +14,11 @@ import {
 } from "../../testkit/SafetyFloorCorpus.ts";
 import { evaluateClaudeSafetyFloor, readSafetyFloorMirror } from "./claudeSafetyFloor.mjs";
 
-const HOME = "C:\\Users\\junny";
+const HOME = "C:\\Users\\casey";
 const CWD = `${HOME}\\repo`;
 const DOCS = `${HOME}\\Documents`;
 const documentsWorkFolder = "UNIFIED AI DOCUMENTS";
-const TMP_WIN = "C:/Users/junny/AppData/Local/Temp/s";
+const TMP_WIN = "C:/Users/casey/AppData/Local/Temp/s";
 const run = (toolName: string, toolInput: Record<string, unknown>, cwd = CWD) =>
   evaluateClaudeSafetyFloor({ toolName, toolInput, userHome: HOME, cwd, documentsWorkFolder });
 
@@ -71,12 +71,12 @@ describe("evaluateClaudeSafetyFloor", () => {
     ["Write", { file_path: "certs/server.pem" }],
     ["MultiEdit", { file_path: "tls/private.key" }],
     ["NotebookEdit", { notebook_path: "~/.ssh/id_rsa" }],
-    ["Read", { file_path: "C:/Users/junny/.ssh/id_ed25519" }],
-    ["Read", { file_path: "c:/users/junny/.t3/userdata/secrets/auth.json" }],
+    ["Read", { file_path: "C:/Users/casey/.ssh/id_ed25519" }],
+    ["Read", { file_path: "c:/users/casey/.t3/userdata/secrets/auth.json" }],
     ["Grep", { path: `${HOME}\\.jeongu\\userdata\\secrets`, pattern: "token" }],
     ["Glob", { path: CWD, pattern: "**/.env.*" }],
     ["Grep", { path: CWD, glob: "*.dpapi", pattern: "foo" }],
-    ["Read", { file_path: "\\\\?\\C:\\Users\\junny\\.claude\\.credentials.json" }],
+    ["Read", { file_path: "\\\\?\\C:\\Users\\casey\\.claude\\.credentials.json" }],
     ["Read", { file_path: `${HOME}\\.codex.\\auth.json` }],
     ["Bash", { command: "cat .env.production" }],
     ["Bash", { command: 'Get-Content "$env:USERPROFILE\\.jeongu\\userdata\\secrets\\a.dpapi"' }],
@@ -101,8 +101,8 @@ describe("evaluateClaudeSafetyFloor", () => {
     ["Bash", { command: 'echo "x"<(cp .env /tmp/x) >> .gitignore' }],
     ["Read", { file_path: "~/.claude/.credentials.json" }],
     ["Read", { file_path: "~/.claude-work/.credentials.json" }],
-    ["Read", { file_path: "C:\\Users\\junny\\.CODEX\\AUTH.JSON" }],
-    ["Edit", { file_path: "c:/users/junny/.gemini/oauth_creds.json" }],
+    ["Read", { file_path: "C:\\Users\\casey\\.CODEX\\AUTH.JSON" }],
+    ["Edit", { file_path: "c:/users/casey/.gemini/oauth_creds.json" }],
     ["Bash", { command: "cat ~/.claude/.credentials.json" }],
     ["Bash", { command: "cat ~/.claude-alt/.credentials.json" }],
     ["Bash", { command: 'type "%USERPROFILE%\\.codex\\auth.json"' }],
@@ -113,11 +113,11 @@ describe("evaluateClaudeSafetyFloor", () => {
 
   it.each([
     ["Write", { file_path: `${DOCS}\\notes.md` }, CWD],
-    ["Edit", { file_path: "c:/users/junny/documents/draft.txt" }, CWD],
+    ["Edit", { file_path: "c:/users/casey/documents/draft.txt" }, CWD],
     ["MultiEdit", { file_path: "loose.md" }, DOCS],
     ["NotebookEdit", { notebook_path: "../loose.ipynb" }, `${DOCS}\\UNIFIED AI DOCUMENTS`],
     ["Write", { file_path: "~/Documents/root-file.txt" }, CWD],
-    ["Write", { file_path: "/c/Users/junny/Documents/no-such-project/a.md" }, CWD],
+    ["Write", { file_path: "/c/Users/casey/Documents/no-such-project/a.md" }, CWD],
   ] as const)("denies Documents root write: %s %j", (toolName, toolInput, cwd) => {
     expect(run(toolName, toolInput, cwd)?.reason).toMatch(/Documents root/i);
   });

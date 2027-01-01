@@ -264,8 +264,8 @@ it("allows descriptive read/search/resource ACP titles while staying fail-closed
   });
 
   for (const update of [
-    tc("r-desc", "Read /C:/Users/junny/SKILL.md", "read", {
-      rawInput: { Path: "C:\\Users\\junny\\SKILL.md", StartLine: 1, EndLine: 120 },
+    tc("r-desc", "Read /C:/Users/casey/SKILL.md", "read", {
+      rawInput: { Path: "C:\\Users\\casey\\SKILL.md", StartLine: 1, EndLine: 120 },
     }),
     tc("r-verb", "Read", "read", { rawInput: { Path: "a.ts" } }),
     tc("r-loc", "Reading src/app.ts", "read", { locations: [{ path: "/repo/src/app.ts" }] }),
