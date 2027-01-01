@@ -119,6 +119,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.serverListTextGeneratorModels]: "server",
   [WS_METHODS.serverPrepareTriage]: "server",
   [WS_METHODS.serverGetUsageSummary]: "server",
+  [WS_METHODS.serverGetWrappedHistory]: "server",
   [WS_METHODS.serverRefreshUsageRates]: "server",
   [WS_METHODS.serverSignalProcess]: "server",
   [WS_METHODS.serverReportClientActivity]: "server",
@@ -154,6 +155,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.jeonguModeSet]: "jeonguMode",
   [WS_METHODS.diagnosticsGetRunDiagnostics]: "diagnostics",
   [WS_METHODS.guestShareCreate]: "guest-share",
+  [WS_METHODS.guestShareList]: "guest-share",
   [WS_METHODS.cloudGetRelayClientStatus]: "cloud",
   [WS_METHODS.cloudInstallRelayClient]: "cloud",
   [WS_METHODS.pullRequestsList]: "pull-requests",
@@ -349,8 +351,10 @@ export const makeRpcInstrumentationLayer = (client: {
       : {}),
     ...(client.surface === undefined ? {} : { "t3.client.surface": client.surface }),
   };
-  return Layer.succeed(RpcInstrumentation)((effect, { rpc }) => {
+  return Layer.succeed(RpcInstrumentation)((effect, { rpc, payload }) => {
     const method = rpc._tag;
+    // Open for minutes by design, so it would only skew the timings.
+    if ((payload as { ahead?: boolean } | undefined)?.ahead) return effect;
     const measured = effect.pipe(
       withMetrics({ counter: rpcRequestsTotal, timer: rpcRequestDuration, attributes: { method } }),
     );

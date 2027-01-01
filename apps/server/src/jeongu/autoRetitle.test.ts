@@ -237,17 +237,14 @@ const makeOps = Effect.gen(function* () {
       }),
     awaitEnqueued: <A, E, R>(id: string, eff: Effect.Effect<A, E, R>) =>
       Effect.gen(function* () {
-        const real = outbox.enqueue.bind(outbox);
+        const real = outbox.notifyAvailable.bind(outbox);
         const ready = yield* Deferred.make<void>();
+        const settle = Effect.gen(function* () {
+          if (Option.isSome(yield* outbox.get(id))) yield* Deferred.succeed(ready, undefined);
+        }).pipe(Effect.orDie);
         using _ = vi
-          .spyOn(outbox, "enqueue")
-          .mockImplementation((es) =>
-            real(es).pipe(
-              Effect.tap(() =>
-                es.some((e) => e.id === id) ? Deferred.succeed(ready, undefined) : Effect.void,
-              ),
-            ),
-          );
+          .spyOn(outbox, "notifyAvailable")
+          .mockImplementation((lanes, count) => Effect.andThen(real(lanes, count), settle));
         const out = yield* eff;
         yield* Deferred.await(ready);
         return out;

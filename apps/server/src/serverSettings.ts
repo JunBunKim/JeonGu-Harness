@@ -438,8 +438,10 @@ export class ServerSettingsService extends Context.Service<
       patch?: ProjectSettingsOverrides,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    /** `requireDecoded` fails where reads give defaults or leave out an instance with a bad key. */
     readonly withSettingsSnapshot: <A, E, R>(
       use: (settings: ServerSettings) => Effect.Effect<A, E, R>,
+      options?: { readonly requireDecoded?: boolean },
     ) => Effect.Effect<A, E | ServerSettingsError, R>;
 
     readonly streamChanges: Stream.Stream<ServerSettings>;
@@ -627,6 +629,7 @@ export const readVerifiedServerSettings = Effect.gen(function* () {
 }).pipe(Effect.withSpan("ServerSettings.readVerifiedServerSettings"));
 
 type ServerSettingsFileReport =
+  | { readonly _tag: "Unreadable"; readonly settingsPath: string; readonly reason: string }
   | { readonly _tag: "Rejected"; readonly settingsPath: string; readonly reason: string }
   | {
       readonly _tag: "SkippedProviderInstances";
@@ -634,14 +637,18 @@ type ServerSettingsFileReport =
       readonly skippedProviderInstanceIds: ReadonlyArray<string>;
     };
 
-/** Why the server rejected the settings file or skipped invalid providerInstances keys on load. */
+/** Report read errors, rejected settings and skipped provider instances. A missing file is normal. */
 export const readServerSettingsFileReport = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const { settings: managed } = yield* ManagedPolicy.ManagedPolicy;
-  const raw = yield* fs.readFileString(settingsPath).pipe(Effect.option);
-  if (Option.isNone(raw)) return Option.none<ServerSettingsFileReport>();
-  const { failure, skippedProviderInstances } = decodeSettingsFile(raw.value, managed);
+  const raw = yield* Effect.result(fs.readFileString(settingsPath));
+  if (raw._tag === "Failure") {
+    const reason = raw.failure.reason._tag;
+    if (reason === "NotFound") return Option.none<ServerSettingsFileReport>();
+    return Option.some<ServerSettingsFileReport>({ _tag: "Unreadable", settingsPath, reason });
+  }
+  const { failure, skippedProviderInstances } = decodeSettingsFile(raw.success, managed);
   if (failure !== undefined) {
     const squashed = Cause.squash(failure);
     return Option.some<ServerSettingsFileReport>({
@@ -1597,6 +1604,19 @@ const make = Effect.gen(function* () {
     ),
     Effect.tapError(() => noteReadable(false)),
   );
+  const reloadDecodedSettings = reloadSettings.pipe(
+    Effect.tap(({ parseFailure }) =>
+      Option.isSome(parseFailure)
+        ? Effect.fail(
+            new ServerSettingsError({
+              settingsPath,
+              operation: "read-file",
+              cause: parseFailure.value,
+            }),
+          )
+        : Effect.void,
+    ),
+  );
 
   const materializeSettingsSecrets = Effect.fn("serverSettings.materializeSettingsSecrets")(
     function* (
@@ -1918,18 +1938,10 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const {
           settings: current,
-          parseFailure,
           skippedProviderInstances,
           pendingLegacySecretNames,
           pendingLegacySourceControl,
-        } = yield* reloadSettings;
-        if (Option.isSome(parseFailure)) {
-          return yield* new ServerSettingsError({
-            settingsPath,
-            operation: "read-file",
-            cause: parseFailure.value,
-          });
-        }
+        } = yield* reloadDecodedSettings;
         if (pendingLegacySourceControl) {
           return yield* new ServerSettingsError({
             settingsPath,
@@ -2021,8 +2033,26 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const withSettingsSnapshot: ServerSettingsService["Service"]["withSettingsSnapshot"] = (use) =>
-    withWriteLock(getMaterializedSettings.pipe(Effect.flatMap(use)));
+  const withSettingsSnapshot: ServerSettingsService["Service"]["withSettingsSnapshot"] = (
+    use,
+    options,
+  ) =>
+    withWriteLock(
+      (options?.requireDecoded
+        ? reloadDecodedSettings.pipe(
+            Effect.filterOrFail(
+              ({ skippedProviderInstances }) => skippedProviderInstances.ids.length === 0,
+              () =>
+                new ServerSettingsError({
+                  settingsPath,
+                  operation: "read-file",
+                  cause: "Invalid provider instance keys",
+                }),
+            ),
+          )
+        : Effect.void
+      ).pipe(Effect.andThen(getMaterializedSettings), Effect.flatMap(use)),
+    );
 
   // Changes carry secrets read under the lock, so a late consumer can't pair them with a later save.
   const revalidateAndEmit = withWriteLock(

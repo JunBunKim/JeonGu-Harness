@@ -11,7 +11,6 @@ import { withMessageSenderNote } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpFailure,
   OrchestratorMcpThreadReadInput,
-  OrchestratorMcpThreadReadResult,
 } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -169,7 +168,7 @@ it.effect("persists delegatedRole, isolates blind review subagents, and fails cl
     yield* Effect.all([deny(r(pAlias)), deny(readThreadAccess(pAlias).pipe(withRev))]);
     let body = "";
     for (let cur: number | null = -1; cur !== null;) {
-      const pg: OrchestratorMcpThreadReadResult = yield* r(fsib, {
+      const pg: Effect.Success<ReturnType<typeof r>> = yield* r(fsib, {
         afterPosition: cur,
         limit: 2,
       });

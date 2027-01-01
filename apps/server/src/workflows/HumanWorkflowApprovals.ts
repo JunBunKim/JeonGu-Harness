@@ -15,7 +15,7 @@ export class HumanWorkflowApprovals extends Context.Service<
      */
     readonly answer: (
       input: WorkflowAnswerInput & {
-        readonly answeredBy: { readonly label: string; readonly sessionId: string };
+        readonly answeredBy: { readonly label: Effect.Effect<string>; readonly sessionId: string };
       },
     ) => Effect.Effect<WorkflowAnswerResult, Workflows.WorkflowInputError>;
     readonly rehashQuestion: (input: {
@@ -42,7 +42,7 @@ export const layer = Layer.effect(
           input.runId,
           input.name,
           { choice: input.choice, ...(input.reason === undefined ? {} : { reason: input.reason }) },
-          { label: input.answeredBy.label, sessionId },
+          Effect.map(input.answeredBy.label, (label) => ({ label, sessionId })),
           { revisionHash: input.revisionHash, submission: input.submission },
         );
         if (input.submission !== undefined) return { disposition };

@@ -6,6 +6,7 @@ import * as Path from "effect/Path";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { setWindowsPath } from "@t3tools/shared/shell";
 
 import {
   mergeProviderInstanceEnvironment,
@@ -287,6 +288,23 @@ describe("mergeProviderInstanceEnvironment", () => {
           "SSH_AUTH_SOCK" in explicitOverride && explicitOverride.SSH_AUTH_SOCK === undefined,
         ).toBe(true);
       }),
+  );
+
+  it.effect.each([
+    { label: "follows the host's PATH", name: "GITLAB_HOST", expected: "C:\\Windows;C:\\glab" },
+    { label: "with no variables follows it", name: undefined, expected: "C:\\Windows;C:\\glab" },
+    { label: "keeps the instance's own PATH", name: "Path", expected: "configured" },
+  ])("$label when a CLI is installed on Windows after launch", ({ name, expected }) =>
+    Effect.gen(function* () {
+      const host: NodeJS.ProcessEnv = { Path: "C:\\Windows" };
+      const merged = yield* mergeProviderInstanceEnvironment(
+        name === undefined ? [] : [{ name, value: "configured", sensitive: false }],
+        host,
+      );
+      setWindowsPath(host, "C:\\Windows;C:\\glab");
+      const paths = Object.entries({ ...merged }).filter(([key]) => key.toUpperCase() === "PATH");
+      expect(paths.map(([, value]) => value)).toEqual([expected]);
+    }).pipe(Effect.provideService(HostProcess.Platform, "win32")),
   );
 });
 

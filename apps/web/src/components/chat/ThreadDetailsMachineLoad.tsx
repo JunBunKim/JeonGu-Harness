@@ -11,7 +11,9 @@ import * as Atom from "effect/reactivity/Atom";
 import { useGT, plural, part } from "gt-react";
 import { use, useSyncExternalStore } from "react";
 
+import { isPageInView, subscribePageInView } from "../../lib/documentActivity";
 import { formatBytes } from "../../lib/formatBytes";
+import { useOwnerWindow } from "../../lib/ownerWindow";
 import { environmentHostPressureAtom } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { HiddenThreadContext } from "./backgroundThread";
@@ -21,18 +23,6 @@ import { UsageRow, type UsageTone } from "./ThreadDetailsUsage";
 const IDLE_READING_ATOM = Atom.make<HostResourcesReading | null>(null).pipe(
   Atom.withLabel("thread-details:machine-load:idle"),
 );
-
-function subscribeDocumentVisibility(onStoreChange: () => void): () => void {
-  if (typeof document === "undefined") return () => {};
-  document.addEventListener("visibilitychange", onStoreChange);
-  return () => document.removeEventListener("visibilitychange", onStoreChange);
-}
-
-function readDocumentVisible(): boolean {
-  return typeof document === "undefined" || document.visibilityState !== "hidden";
-}
-
-const readServerDocumentVisible = () => true;
 
 const toneOf = (level: HostPressureLevel | undefined): UsageTone =>
   level === "severe" ? "error" : level === "elevated" ? "warning" : null;
@@ -154,12 +144,12 @@ export function ThreadDetailsMachineLoad({
 }) {
   const gt = useGT();
   const hiddenThread = use(HiddenThreadContext);
-  const documentVisible = useSyncExternalStore(
-    subscribeDocumentVisibility,
-    readDocumentVisible,
-    readServerDocumentVisible,
+  const view = useOwnerWindow();
+  const inView = useSyncExternalStore(
+    (listener) => subscribePageInView(listener, view),
+    () => isPageInView(view),
   );
-  const pollingActive = !hiddenThread && documentVisible;
+  const pollingActive = !hiddenThread && inView;
   const reading = useAtomValue(
     pollingActive ? serverEnvironment.liveHostResourcesReading(environmentId) : IDLE_READING_ATOM,
   );

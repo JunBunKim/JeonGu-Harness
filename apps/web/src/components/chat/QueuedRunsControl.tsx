@@ -1,4 +1,4 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -12,7 +12,7 @@ import {
   assistantCitationsToPlainText,
   collectAssistantCitations,
 } from "@t3tools/shared/assistantCitations";
-import { collectComposerModelMentions } from "@t3tools/client-runtime/composer-model-mentions";
+import { collectModelMentionsOutsideCodeBlocks } from "@t3tools/client-runtime/composer-model-mentions";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import {
   isAttachmentOnlyBootstrapPrompt,
@@ -38,8 +38,8 @@ import {
 } from "lucide-react";
 import * as DateTime from "effect/DateTime";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
-import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { useContext, useId, useImperativeHandle, useState, type ReactNode, type Ref } from "react";
 
 import { useAssetUrls } from "../../assets/assetUrls";
 import { threadEnvironment } from "../../state/threads";
@@ -54,6 +54,8 @@ import { trimMessageText } from "@t3tools/shared/model";
 import { formatShortcutKeyParts, formatShortcutLabel } from "../../keybindings";
 import { Button, InlineButton } from "../ui/button";
 import { Kbd, KbdGroup } from "../ui/kbd";
+import { RegistryContext, useAtom } from "@effect/atom-react";
+import { queueBusyRunAtom, useSendQueuedRun } from "./useSendQueuedRun";
 import { toastManager } from "../ui/toast";
 
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -110,8 +112,8 @@ export function QueuedRunsControl({
   /** The mode "Send now" leaves saved. */
   readonly interactionMode: ProviderInteractionMode;
   readonly saveInteractionMode: () => Promise<AtomCommandResult<void, unknown>>;
-  /** Set while something else holds the composer, such as an open question. */
   readonly workspaceMissing?: boolean;
+  /** Set while something else holds the composer, such as an open question or another edit. */
   readonly editBlockedReason: string | null;
   readonly onEditQueuedRun: (request: EditQueuedRunRequest) => void;
   readonly onCancelEdit: () => void;
@@ -128,14 +130,14 @@ export function QueuedRunsControl({
   const projection = useQuietThreadProjection(
     scopeThreadRef(props.environmentId, props.threadId),
   )?.projection;
-  const promote = useAtomCommand(threadEnvironment.promoteQueuedRun);
-  const resume = useAtomCommand(threadEnvironment.resumeThreadQueue);
+  const registry = useContext(RegistryContext);
+  const sendQueuedRun = useSendQueuedRun();
   const cancel = useAtomCommand(threadEnvironment.cancelQueuedRun);
   const reorder = useAtomCommand(threadEnvironment.reorderQueuedRun);
   const [showAll, setShowAll] = useState(false);
   const queueListId = useId();
-  const [busyRunId, setBusyRunId] = useState<RunId | null>(null);
-  const steerInFlightRef = useRef(false);
+  const threadKey = scopedThreadKey(props);
+  const [busyRunId, setBusyRunId] = useAtom(queueBusyRunAtom(threadKey));
   // Run-only acknowledgements can resurrect pending rows after cancellation or startup.
   const acknowledgedMessageIds = new Set((projection?.messages ?? []).map((message) => message.id));
   const queuedImageAttachmentResources = queuedImageResources(projection);
@@ -206,37 +208,23 @@ export function QueuedRunsControl({
     const startsOwnTurn = queued.some(
       (entry) => entry.run.id === queuedRunId && entry.startsOwnTurn,
     );
-    if (!canSendRun(startsOwnTurn) || steerInFlightRef.current) return;
-    steerInFlightRef.current = true;
-    setBusyRunId(queuedRunId);
+    const busy = queueBusyRunAtom(threadKey);
+    if (!canSendRun(startsOwnTurn) || registry.get(busy) !== null) return;
+    registry.set(busy, queuedRunId);
     const saved = await props.saveInteractionMode();
-    const result =
-      saved._tag === "Failure"
-        ? saved
-        : workflow?.canSendNow
-          ? await resume({
-              environmentId: props.environmentId,
-              input: { threadId: props.threadId, runId: queuedRunId },
-            })
-          : activeRun !== null
-            ? await promote({
-                environmentId: props.environmentId,
-                input: { threadId: props.threadId, queuedRunId, targetRunId: activeRun.id },
-              })
-            : null;
-    steerInFlightRef.current = false;
-    setBusyRunId(null);
-    if (result?._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
+    registry.set(busy, null);
+    if (saved._tag === "Failure") {
+      if (isAtomCommandInterrupted(saved)) return;
       toastManager.add({
         type: "error",
         title: messages(msg("Could not send queued message")),
         description:
-          error instanceof Error
-            ? (thrownErrorMessage(error, messages) ?? error.message)
-            : messages(msg("An error occurred.")),
+          errorDisplayMessage(squashAtomCommandFailure(saved), messages) ??
+          messages(msg("An error occurred.")),
       });
+      return;
     }
+    await sendQueuedRun(props.environmentId, props.threadId, queuedRunId, activeRun);
   };
 
   useImperativeHandle(ref, () => ({
@@ -581,7 +569,7 @@ function QueuedMessageText(props: {
   for (const { citation, start, end } of collectAssistantCitations(text)) {
     chips.push({ start, end, node: <AssistantCitationChip key={start} citation={citation} /> });
   }
-  for (const mention of collectComposerModelMentions(text)) {
+  for (const mention of collectModelMentionsOutsideCodeBlocks(text)) {
     chips.push({
       start: mention.start,
       end: mention.end,

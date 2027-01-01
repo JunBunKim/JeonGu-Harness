@@ -5,6 +5,7 @@ import {
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2HistoricalMessage,
   type OrchestrationV2ProviderThread,
+  type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   isCompactionCommandMessage,
   withMessageSenderNote,
@@ -87,6 +88,40 @@ export function latestNativeContextUsage(
   return latest;
 }
 
+/** The `/compact` run that rewrote the native context after `reportedAt`, making that usage stale. */
+export function compactionSinceUsage<
+  Run extends Pick<
+    OrchestrationV2Run,
+    "providerThreadId" | "status" | "startedAt" | "userMessageId"
+  >,
+>(
+  projection: {
+    readonly runs: ReadonlyArray<Run>;
+    readonly messages: ReadonlyArray<
+      Pick<
+        OrchestrationV2ThreadProjection["messages"][number],
+        "id" | "role" | "text" | "attachments"
+      >
+    >;
+  },
+  providerThreadId: OrchestrationV2ProviderThread["id"],
+  reportedAt: string,
+) {
+  const compactions = new Set(
+    projection.messages.filter(isCompactionCommandMessage).map((message) => message.id),
+  );
+  if (compactions.size === 0) return undefined;
+  const reported = Date.parse(reportedAt);
+  return projection.runs.findLast(
+    (run) =>
+      run.status === "completed" &&
+      run.providerThreadId === providerThreadId &&
+      compactions.has(run.userMessageId) &&
+      run.startedAt !== null &&
+      DateTime.toEpochMillis(run.startedAt) > reported,
+  );
+}
+
 /** Native occupancy survives selection changes; the previous model window and compaction threshold do not. */
 export function contextUsageForHandoff(input: {
   readonly sameNativeThread: boolean;
@@ -127,6 +162,19 @@ export function handoffByteCap(tokenCap: number): number {
   return Math.min(HANDOFF_BYTE_CAP, tokenCap * 4);
 }
 
+/** The tokens a handoff shares with the native session. None are left once that session fills it. */
+export function handoffWindow(input: {
+  readonly providerThread: Pick<OrchestrationV2ProviderThread, "contextUsage">;
+  readonly modelContextWindow?: number | undefined;
+}): number {
+  const usage = input.providerThread.contextUsage;
+  return Math.min(
+    input.modelContextWindow ?? usage?.maxTokens ?? 128_000,
+    usage?.maxTokens ?? Infinity,
+    usage?.autoCompactThreshold ?? Infinity,
+  );
+}
+
 // One UTF-8 byte per remaining token keeps the native context window reservation pessimistic.
 export function handoffBudget(input: {
   readonly tokenCap: number;
@@ -137,11 +185,7 @@ export function handoffBudget(input: {
   readonly modelContextWindow?: number | undefined;
 }): number {
   const usage = input.providerThread.contextUsage;
-  const window = Math.min(
-    input.modelContextWindow ?? usage?.maxTokens ?? 128_000,
-    usage?.maxTokens ?? Infinity,
-    usage?.autoCompactThreshold ?? Infinity,
-  );
+  const window = handoffWindow(input);
   const native = usage?.usedTokens ?? input.nativeContextEstimate;
   const current =
     Buffer.byteLength(JSON.stringify(input.userText)) + attachmentTokenAllowance(input.attachments);
@@ -302,9 +346,9 @@ export function historicalMessage(
     providerThreadId: item.providerThreadId,
     status: item.status,
     kind: item.type,
-    // A scheduled prompt keeps its creator, but it repeats without the user writing it again.
-    ...(item.type === "user_message"
-      ? { sender: item.scheduledTaskId === undefined ? item.createdBy : ("system" as const) }
+    ...(item.type === "user_message" &&
+    (item.createdBy !== "user" || item.scheduledTaskId !== undefined)
+      ? { automatedPrompt: true }
       : {}),
     // History drops attachments, so classify now; a /compact with files is an ordinary prompt.
     ...(item.type === "user_message" &&
@@ -330,7 +374,8 @@ function renderHistoricalMessage(
       : sameRun
         ? "same thread and run"
         : `thread=${message.threadId}; run=${message.runId ?? "imported"}; provider-thread=${message.providerThreadId ?? "none"}`;
-  return `[Historical ${message.role}; ${message.kind}; ${source}; item=${message.itemId}; status=${message.status}${message.runStatus === undefined ? "" : `; run-status=${message.runStatus}`}]\n${message.text}`;
+  const attached = `${message.attachedComments === undefined ? "" : `\n${message.attachedComments}`}${message.attachedExcerpts === undefined ? "" : `\n${message.attachedExcerpts}`}`;
+  return `[Historical ${message.role}; ${message.kind}; ${source}; item=${message.itemId}; status=${message.status}${message.runStatus === undefined ? "" : `; run-status=${message.runStatus}`}]\n${message.text}${attached}`;
 }
 
 export function historyResponseItems(
@@ -376,6 +421,11 @@ export function historyCost(
   );
 }
 
+export type HistoricalAttachedContext = Pick<
+  OrchestrationV2HistoricalMessage,
+  "attachedComments" | "attachedExcerpts"
+>;
+
 const MAX_LISTED_OMITTED_ITEMS = 20;
 const CONVERSATION_KINDS = new Set(["user_message", "assistant_message", "proposed_plan", "error"]);
 const EXIT_CODE_LINE_PATTERN = /^Exit code:\s*(-?\d+)\s*$/m;
@@ -399,6 +449,11 @@ export function selectHistory(input: {
   readonly omittedItems?: number;
   readonly omittedItemIds?: ReadonlyArray<string>;
   readonly budget: number;
+  /** Comments and excerpts for the message at an index, asked only of messages that were selected. */
+  readonly attached?: (
+    index: number,
+    message: OrchestrationV2HistoricalMessage,
+  ) => HistoricalAttachedContext | undefined;
 }) {
   const messages = input.messages;
   const selected = new Set<number>();
@@ -431,21 +486,52 @@ export function selectHistory(input: {
     input.budget -
     // Reserve both counters and the ID list at maximum width so the final context cannot exceed the budget.
     historyCost([], contextFor(messages.length, maxOmitted, widestIds, true));
+  // Selection visits items out of order. Reserve full IDs until we know which items are adjacent.
+  const costOf = (message: OrchestrationV2HistoricalMessage) =>
+    Math.max(
+      Buffer.byteLength(JSON.stringify(historyResponseItems([message], "")[1])) + 1,
+      Buffer.byteLength(JSON.stringify(renderHistoricalMessage(message))) + 4,
+    );
   let userMessageBytes = 0;
   const tryAdd = (index: number, share = remaining): number => {
     const message = messages[index];
     const limit = Math.min(share, remaining);
     if (message === undefined || selected.has(index) || message.text.length > limit) return 0;
-    // Selection visits items out of order. Reserve full IDs until we know which items are adjacent.
-    const cost = Math.max(
-      Buffer.byteLength(JSON.stringify(historyResponseItems([message], "")[1])) + 1,
-      Buffer.byteLength(JSON.stringify(renderHistoricalMessage(message))) + 4,
-    );
+    const cost = costOf(message);
     if (cost > limit) return 0;
     selected.add(index);
     remaining -= cost;
-    if (isFromUser(message)) userMessageBytes += cost;
+    if (isUserInstruction(message)) userMessageBytes += cost;
+    // Asked for attached context once its batch is placed.
+    if (input.attached !== undefined) unasked.push(index);
     return cost;
+  };
+  const expanded = new Map<number, OrchestrationV2HistoricalMessage>();
+  const expand = (index: number, context: HistoricalAttachedContext, added: string) => {
+    // Both delivery forms escape the added text the same way, so its own size is the whole cost.
+    const extra = jsonByteLength(`\n${added}`) - 2;
+    if (extra > remaining) return false;
+    expanded.set(index, { ...(expanded.get(index) ?? messages[index]!), ...context });
+    remaining -= extra;
+    return true;
+  };
+  const unasked: Array<number> = [];
+  const excerpts: Array<readonly [index: number, attachedExcerpts: string]> = [];
+  // What the user attached goes in before later picks can take its room: no read recovers it,
+  // unlike an omitted item. It is added to a message that already has its place, never weighed
+  // with it. Within a batch every comment comes before any excerpt.
+  const addAttached = () => {
+    for (const index of unasked.splice(0)) {
+      const { attachedComments, attachedExcerpts } =
+        input.attached?.(index, messages[index]!) ?? {};
+      // An excerpt is no use without the comment made on it.
+      if (attachedComments !== undefined && !expand(index, { attachedComments }, attachedComments))
+        continue;
+      if (attachedExcerpts !== undefined) excerpts.push([index, attachedExcerpts]);
+    }
+    for (const [index, attachedExcerpts] of excerpts.splice(0)) {
+      expand(index, { attachedExcerpts }, attachedExcerpts);
+    }
   };
   const addNewestFirst = (
     matches: (message: OrchestrationV2HistoricalMessage) => boolean,
@@ -463,29 +549,46 @@ export function selectHistory(input: {
   // A usage-limit resume or a bare /compact is still history, but it carries no new user instruction.
   const isInstruction = (message: OrchestrationV2HistoricalMessage) =>
     message.kind === "user_message" && !message.usageLimitResume && !isCompactionCommand(message);
-  // Other agents' messages also arrive as user messages, so the user's own rank by sender.
-  const isFromUser = (message: OrchestrationV2HistoricalMessage) =>
-    isInstruction(message) && (message.sender ?? "user") === "user";
-  tryAdd(messages.findLastIndex(isInstruction));
-  tryAdd(messages.findLastIndex(isFromUser));
+  const isUserInstruction = (message: OrchestrationV2HistoricalMessage) =>
+    !message.automatedPrompt && isInstruction(message);
+  const latestUser = messages.findLastIndex(isUserInstruction);
+  const latest = messages.findLastIndex(isInstruction);
+  tryAdd(latestUser);
+  // An automated prompt may be the thread's brief: it yields to typed instructions, not to a reply.
+  if (latest !== latestUser) {
+    tryAdd(messages.findIndex(isUserInstruction));
+    tryAdd(latest);
+  }
   tryAdd(messages.findLastIndex((message) => message.kind === "assistant_message"));
+  tryAdd(messages.findIndex(isUserInstruction));
   tryAdd(messages.findIndex(isInstruction));
   tryAdd(
     messages.findLastIndex((message) => !isTurn(message) && !REFERENCE_KINDS.has(message.kind)),
   );
   tryAdd(messages.findLastIndex((message) => message.kind === "file_change"));
-  addNewestFirst(isFromUser, Math.max(0, input.budget * USER_MESSAGE_SHARE - userMessageBytes));
+  addAttached();
+  addNewestFirst(
+    isUserInstruction,
+    Math.max(0, input.budget * USER_MESSAGE_SHARE - userMessageBytes),
+  );
   addNewestFirst(isFailureItem, input.budget * FAILURE_SHARE);
   // Replies go before the remaining turns; over-allowance user messages wait for the final pass.
   addNewestFirst((message) => message.kind === "assistant_message");
-  addNewestFirst((message) => isTurn(message) && !isFromUser(message));
+  addNewestFirst((message) => isTurn(message) && !isUserInstruction(message));
+  addAttached();
   addNewestFirst(() => true);
+  addAttached();
   const omittedItemIds = messages
     .filter((_, index) => !selected.has(index))
     .map((message) => message.itemId);
   const omittedItems = maxOmitted - selected.size;
   return {
-    messages: messages.filter((_, index) => selected.has(index)),
+    messages:
+      expanded.size === 0
+        ? messages.filter((_, index) => selected.has(index))
+        : Array.from(selected)
+            .sort((a, b) => a - b)
+            .map((index) => expanded.get(index) ?? messages[index]!),
     omittedItemIds,
     context: contextFor(selected.size, omittedItems, [...priorOmittedIds, ...omittedItemIds]),
     omittedItems,

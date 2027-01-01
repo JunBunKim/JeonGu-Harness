@@ -224,7 +224,7 @@ describe("sqliteRetention", () => {
     Effect.gen(function* () {
       yield* runMigrations();
       const sql = yield* SqlClient.SqlClient;
-      const [root, sub, fork] = [tid("fr"), tid("fs"), tid("fk")];
+      const [root, sub, fork, leaf] = [tid("fr"), tid("fs"), tid("fk"), tid("fl")];
       yield* putThread(sql, root);
       yield* putThread(sql, sub, { ...settled(D8), ...rel("subagent", root) });
       yield* putCmd(sql, sub, "i:fam", BIG);
@@ -250,7 +250,25 @@ describe("sqliteRetention", () => {
       });
       assert.equal(yield* compactN(), 0);
 
-      yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = ${D8_ISO} WHERE thread_id = ${fork}`;
+      // Once the fork is deleted and its row damaged, a live fork of it still shows the source.
+      yield* putThread(sql, leaf, {
+        ...settled(D8),
+        ...rel("fork", root, fork),
+        forkedFrom: { type: "run", threadId: fork, runId: RunId.make("run:2") },
+      });
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_context_transfers (
+          context_transfer_id, source_thread_id, target_thread_id, type, status, updated_at, payload_json
+        ) VALUES ('transfer:fork', ${root}, ${fork}, 'fork', 'consumed', ${D8_ISO}, '{}')
+      `;
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads SET deleted_at = ${D8_ISO}, payload_json = ''
+        WHERE thread_id = ${fork}
+      `;
+      assert.equal(yield* compactN(), 0);
+      assert.equal(yield* readOut(sql, "i:fam"), BIG);
+
+      yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = ${D8_ISO} WHERE thread_id = ${leaf}`;
       const hold = (expiresAt: string) =>
         Holds.upsertSettlementHold({
           threadId: root,

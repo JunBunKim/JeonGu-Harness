@@ -123,8 +123,14 @@ export class Workflows extends Context.Service<
       runId: string,
       name: string,
       value: Schema.Json,
-      /** Who answered, as the server knows them; kept with the answer. */
-      answeredBy?: { readonly label: string; readonly sessionId?: string | undefined },
+      /**
+       * Who answered, as the server knows them; kept with the answer. Looked up as part of
+       * answering, so a caller that leaves during the lookup does not take the answer with it.
+       */
+      answeredBy?: Effect.Effect<{
+        readonly label: string;
+        readonly sessionId?: string | undefined;
+      }>,
       options?: {
         readonly revisionHash?: string | undefined;
         readonly submission?: WorkflowAnswerSubmission | undefined;

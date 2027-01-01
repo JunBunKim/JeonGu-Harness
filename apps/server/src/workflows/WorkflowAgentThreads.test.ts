@@ -98,7 +98,7 @@ const makeHarness = (policyLayer: Layer.Layer<never>, threads = emptyThreads) =>
     policyLayer,
     threads,
     storeLayer,
-    provide(ThreadLaunch.ThreadLaunchService, { launch }),
+    provide(ThreadLaunch.ThreadLaunchService, { launch, prepareRun: () => Effect.void }),
     staticDeps,
   );
   const layer = WorkflowAgentThreads.layer.pipe(Layer.provide(deps), Layer.merge(storeLayer));

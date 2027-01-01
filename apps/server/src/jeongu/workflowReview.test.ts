@@ -224,7 +224,7 @@ describe("workflowReview", () => {
         assert.isUndefined(spoof?.checkedRevisionHash);
         NodeFS.writeFileSync(staged, "FAIL");
         const driftErr = yield* Effect.flip(
-          workflows.answer(r1.runId, "review", { choice: "Ship" }, human, {
+          workflows.answer(r1.runId, "review", { choice: "Ship" }, Effect.succeed(human), {
             revisionHash: initialHash,
           }),
         );
@@ -243,7 +243,7 @@ describe("workflowReview", () => {
         assert.deepStrictEqual((yield* checksFor(r1.runId))[0], cli);
         NodeFS.writeFileSync(staged, "FAIL");
         yield* workflows.rehashQuestion(r1.runId, "review", human);
-        yield* workflows.answer(r1.runId, "review", { choice: "Ship" }, human, {
+        yield* workflows.answer(r1.runId, "review", { choice: "Ship" }, Effect.succeed(human), {
           revisionHash: rehashed.revisionHash,
         });
         const done1 = yield* workflows.waitFor(r1.runId, (r) => r.status === "completed");
@@ -262,7 +262,7 @@ describe("workflowReview", () => {
         const q2 = (yield* workflows.questions).find((q) => q.runId === r2.runId)!;
         const hash2 = (q2.request as { revisionHash?: string }).revisionHash!;
         NodeFS.writeFileSync(pinned, "brief-2");
-        yield* workflows.answer(r2.runId, "review", { choice: "Revise" }, human, {
+        yield* workflows.answer(r2.runId, "review", { choice: "Revise" }, Effect.succeed(human), {
           revisionHash: hash2,
         });
         const done2 = yield* workflows.waitFor(r2.runId, (r) => r.status === "completed");
@@ -340,7 +340,7 @@ describe("workflowReview", () => {
         assert.strictEqual((directErr.cause as NodeJS.ErrnoException | undefined)?.code, "ENOENT");
         for (const eff of [
           Effect.asVoid(
-            workflows.answer(r3.runId, "review", { choice: "Ship" }, human, {
+            workflows.answer(r3.runId, "review", { choice: "Ship" }, Effect.succeed(human), {
               revisionHash: hash3,
             }),
           ),

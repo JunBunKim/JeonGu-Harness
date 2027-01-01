@@ -46,6 +46,18 @@ const STRIPPED_INHERITED_PROVIDER_ENV_KEY_SET = new Set<string>(
   STRIPPED_INHERITED_PROVIDER_ENV_KEYS,
 );
 
+// Drivers keep these copies for the instance's lifetime, while the server re-reads its own PATH
+// when a CLI is installed. An inherited PATH stays live so the instance finds that CLI too.
+function followWindowsPath(copy: NodeJS.ProcessEnv, source: NodeJS.ProcessEnv): void {
+  const key = Object.keys(copy).find((name) => name.toUpperCase() === "PATH");
+  if (key === undefined) return;
+  Object.defineProperty(copy, key, {
+    configurable: true,
+    enumerable: true,
+    get: () => source.PATH ?? source[key],
+  });
+}
+
 function stripInheritedProviderSecretEnv(
   env: NodeJS.ProcessEnv,
   windows: boolean,
@@ -58,6 +70,7 @@ function stripInheritedProviderSecretEnv(
         scrubbed[inherited] = undefined;
       }
     }
+    followWindowsPath(scrubbed, env);
   }
   for (const key of STRIPPED_INHERITED_PROVIDER_ENV_KEYS) {
     scrubbed[key] = undefined;
@@ -103,6 +116,9 @@ export const mergeProviderInstanceEnvironment = Effect.fn(function* (
     } else {
       next[name] = expandHomeVariable(name, variable.value, home);
     }
+  }
+  if (windows && !environment.some((variable) => variable.name.toUpperCase() === "PATH")) {
+    followWindowsPath(next, hostEnv);
   }
   return next;
 });

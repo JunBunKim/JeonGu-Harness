@@ -6,7 +6,6 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as NodeURL from "node:url";
 
-import { isEntrypoint } from "../entrypoint.ts";
 import {
   inspectSettledSubagentToolOutputs,
   type SqliteRetentionInspectionResult,
@@ -106,13 +105,7 @@ export async function runSqliteRetentionCli(
   }
 }
 
-if (
-  isEntrypoint({
-    moduleUrl: import.meta.url,
-    entryPath: process.argv[1],
-    runtimeMain: import.meta.main,
-  })
-) {
+if (import.meta.main) {
   void runSqliteRetentionCli(process.argv.slice(2)).then((code) => {
     process.exitCode = code;
   });

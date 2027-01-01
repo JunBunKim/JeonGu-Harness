@@ -81,6 +81,7 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as LaunchNotices from "./LaunchNotices.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
@@ -779,6 +780,7 @@ const layerProductionMcp = (fixture: PolicyFixture, forwarded: Array<string>) =>
         MilestoneHub.layer,
         layerMemorySecretStore,
         layerUnusedScheduledTaskStub,
+        Layer.mock(LaunchNotices.LaunchNotices)({}),
         Layer.mock(ThreadHandoff.ThreadHandoff)({}),
         Layer.mock(HandoffImport.HandoffImport)({}),
         Layer.mock(HomeWidgets.HomeWidgetService)({}),

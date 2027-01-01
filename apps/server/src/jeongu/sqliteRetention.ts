@@ -7,7 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Schedule from "effect/Schedule";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { SHOWN_THREADS_CTE_SQL } from "../orchestration-v2/ProjectionMaintenance.ts";
+import { shownThreads } from "../orchestration-v2/StepRetention.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { normalizeSettlementHoldIso, sweepOrphanedProposalCardHolds } from "./settlementHolds.ts";
@@ -163,7 +163,7 @@ export const inspectSettledSubagentToolOutputs = Effect.fn(
         readonly candidate_item_count: number;
         readonly estimated_reclaimable_bytes: number;
       }>`
-        WITH RECURSIVE ${sql.literal(SHOWN_THREADS_CTE_SQL)},
+        WITH RECURSIVE ${shownThreads(sql)},
         ${eligibleThreadsCte}
         SELECT
           COUNT(DISTINCT item.thread_id) AS candidate_thread_count,
@@ -194,7 +194,7 @@ export const explainCompactionQueryPlan = Effect.fn("SqliteRetention.explainComp
     const eligibleItemFrom = buildEligibleItemSelectSql(sql);
     const rows = yield* sql<{ readonly detail: string }>`
     EXPLAIN QUERY PLAN
-    WITH RECURSIVE ${sql.literal(SHOWN_THREADS_CTE_SQL)},
+    WITH RECURSIVE ${shownThreads(sql)},
     ${eligibleThreadsCte}
     UPDATE orchestration_v2_projection_turn_items
     SET payload_json = json_set(payload_json, '$.output', ${PRUNED_TOOL_OUTPUT_PLACEHOLDER})
@@ -230,7 +230,7 @@ export const compactSettledSubagentToolOutputs = Effect.fn(
     if (options?.shouldContinue !== undefined && !(yield* options.shouldContinue)) break;
     const startedAt = yield* Clock.monotonicTimeNanos;
     const rows = yield* sql<{ readonly turn_item_id: string }>`
-      WITH RECURSIVE ${sql.literal(SHOWN_THREADS_CTE_SQL)},
+      WITH RECURSIVE ${shownThreads(sql)},
       ${eligibleThreadsCte}
       UPDATE orchestration_v2_projection_turn_items
       SET payload_json = json_set(payload_json, '$.output', ${PRUNED_TOOL_OUTPUT_PLACEHOLDER})

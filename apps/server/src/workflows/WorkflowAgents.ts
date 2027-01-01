@@ -17,7 +17,12 @@ import type { HumanWaitInterval } from "./humanWaitBudget.ts";
 
 export class WorkflowAgentError extends Schema.TaggedError<WorkflowAgentError>()(
   "WorkflowAgentError",
-  { reason: Schema.String, final: Schema.optional(Schema.Boolean) },
+  {
+    reason: Schema.String,
+    final: Schema.optional(Schema.Boolean),
+    /** A read that saw the turn at work before it failed: the failure continues no earlier one. */
+    reached: Schema.optional(Schema.Boolean),
+  },
 ) {
   override get message(): string {
     return this.reason;
@@ -70,6 +75,8 @@ export const AgentResult = Schema.Struct({
   executedFamily: Schema.optional(Schema.String),
   /** The turn failed on a provider usage limit, which a try at once only meets again. */
   usageLimited: Schema.optional(Schema.Boolean),
+  /** The model refused the prompt, which the same prompt again only repeats. */
+  refused: Schema.optional(Schema.Boolean),
 });
 export type AgentResult = typeof AgentResult.Type;
 
@@ -155,8 +162,8 @@ export class WorkflowAgents extends Context.Service<
       options?: { readonly quiet?: Duration.Duration | undefined },
     ) => Effect.Effect<AgentResult, WorkflowAgentError>;
     /**
-     * Stop whatever the thread is doing, when its run is cancelled. `ended` when there was nothing
-     * to stop: the turn had already ended.
+     * Stop whatever the thread is doing, for `reason`, which its thread shows, or because its run
+     * was cancelled. `ended` when there was nothing to stop: the turn had already ended.
      */
     readonly interrupt: (
       thread: {
@@ -165,7 +172,7 @@ export class WorkflowAgents extends Context.Service<
         /** The step's own turn. With it, a turn of someone else's on the same thread is left alone. */
         readonly turnId?: string | undefined;
       },
-      options?: { readonly once?: boolean },
+      options?: { readonly once?: boolean; readonly reason?: string },
     ) => Effect.Effect<"stopped" | "ended", WorkflowAgentError>;
     /** Prepare before reading intervals. Run the returned wait only if the clock is paused. */
     readonly prepareHumanWaitWake?: (

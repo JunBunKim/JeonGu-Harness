@@ -432,7 +432,7 @@ function RunBody(props: {
             <Text
               className={cn(
                 "text-sm",
-                openSubject === null ? "text-foreground-secondary" : "text-primary",
+                openSubject === null ? "text-foreground-secondary" : "text-primary-text",
               )}
               numberOfLines={1}
             >

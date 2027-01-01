@@ -274,6 +274,12 @@ const checkInput = new RegExp(
   `${generatedInput.source}|${declarationInput.source}|${envInput.source}`,
 );
 const inNodeModules = /(^|\/)node_modules\//;
+// Astro regenerates these declarations before checking them. Counting its own
+// outputs as inputs prevents a fresh worktree's first pass from being cached.
+const astroOutputs = new Set([
+  "apps/marketing/.astro/content.d.ts",
+  "apps/marketing/.astro/types.d.ts",
+]);
 
 const INPUT_CATEGORY_LABELS = {
   tracked: "tracked files",
@@ -333,6 +339,7 @@ export const ignoredCheckInputs = Effect.fn("checkChanged.ignoredCheckInputs")(f
   }
   // A nested repository is listed by its directory, as the old pathspecs listed it.
   return files
+    .filter((file) => !astroOutputs.has(file))
     .filter((file) => !inNodeModules.test(file) && (file.endsWith("/") || checkInput.test(file)))
     .sort();
 });
@@ -476,11 +483,11 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ) === "1";
   const hashFiles = Effect.fn("checkChanged.hashFiles")(function* (
     fileList: ReadonlyArray<string>,
-    gitRecords: ReadonlyArray<string> = [],
+    fileModes: ReadonlyArray<string | undefined> = [],
   ) {
     const digests: Record<string, string> = {};
     for (const [index, file] of fileList.entries()) {
-      const hash = NodeCrypto.createHash("sha256").update(`${gitRecords[index] ?? ""}\0`);
+      const hash = NodeCrypto.createHash("sha256").update(`${fileModes[index] ?? ""}\0`);
       // Untracked nested repositories are listed as directories.
       const info = yield* Effect.option(fs.stat(inRoot(file)));
       if (Option.isSome(info) && info.value.type === "File") {
@@ -498,20 +505,23 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     const records = raw.toString().split("\0");
     const trailing = records.pop();
     const paths = records.filter((_, i) => i % 2);
-    const gitRecords = records.filter((_, i) => i % 2 === 0);
+    // Staging replaces Git's zero destination ID with a blob ID. Hash the modes
+    // and worktree bytes so staging an unchanged edit keeps the passing result.
     const regular =
-      /^:(?:100644|100755|000000) (?:100644|100755|000000) [a-f0-9]+ [a-f0-9]+ [AMD]$/;
+      /^:((?:100644|100755|000000) (?:100644|100755|000000)) [a-f0-9]+ [a-f0-9]+ [AMD]$/;
+    const modes = records.filter((_, i) => i % 2 === 0).map((meta) => regular.exec(meta)?.[1]);
     // Links, submodules, unmerged records and non-UTF8 paths still need the full patch.
     const needsPatch =
       trailing !== "" ||
       records.length % 2 !== 0 ||
-      records.some((value, i) => (i % 2 ? value.includes("\uFFFD") : !regular.test(value)));
+      modes.includes(undefined) ||
+      paths.some((file) => file.includes("\uFFFD"));
     const tracked = needsPatch
       ? {
           ...(yield* hashFiles(yield* changedFiles)),
           "(git diff)": NodeCrypto.hash("sha256", yield* git(root, ["diff", "--binary", ...flags])),
         }
-      : yield* hashFiles(paths, gitRecords);
+      : yield* hashFiles(paths, modes);
     const ignored = yield* ignoredCheckInputs(root);
     // Git lists a nested repository by its folder alone.
     const untracked = [...(yield* untrackedFiles)];
