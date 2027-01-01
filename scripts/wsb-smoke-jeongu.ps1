@@ -14,11 +14,18 @@ param(
 
     [int]$ExpectedDatabaseVersion = 8,
 
+    # The highest id in apps/server/src/persistence/Migrations.ts for each build. An older app refuses a newer one.
+    [Parameter(Mandatory = $true)]
+    [int]$ExpectedPreviousMainDatabaseVersion,
+
+    [Parameter(Mandatory = $true)]
+    [int]$ExpectedMainDatabaseVersion,
+
     [string]$T3InstallerPath = "C:\Users\junny\Downloads\T3-Code-0.1.15-nightly.20261206.5799-x64.exe",
 
     [string]$ReceiptPath = "",
 
-    [int]$TimeoutSec = 360
+    [int]$TimeoutSec = 600
 )
 
 $ErrorActionPreference = "Stop"
@@ -51,6 +58,8 @@ New-Item -ItemType Directory -Force -Path $inDir, $installersDir, $outDir | Out-
 Copy-Item -LiteralPath $t3ExeResolved -Destination (Join-Path $installersDir $t3File)
 Copy-Item -LiteralPath $jeonguExeResolved -Destination (Join-Path $installersDir $jeonguFile)
 Copy-Item -LiteralPath $previousExeResolved -Destination (Join-Path $installersDir $previousFile)
+
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot "jeongu-update.ps1") -Destination $inDir
 
 $sandboxScript = @'
 $ErrorActionPreference = "Stop"
@@ -192,9 +201,9 @@ function Assert-JeonGuServer([string]$name, [string]$expectedVersion) {
     return $answer
 }
 
-function Assert-JeonGuDatabase([string]$name, [int]$expectedVersion) {
+function Assert-JeonGuDatabase([string]$name, [int]$expectedVersion, [int]$expectedMainVersion) {
     $js = "const db = new (require('node:sqlite').DatabaseSync)(process.argv[1], { readOnly: true, timeout: 5000 });" +
-        "console.log(db.prepare('SELECT max(id) AS v FROM jeongu_migrations').get().v + ' ' + db.prepare('PRAGMA integrity_check(1)').get().integrity_check)"
+        "console.log(db.prepare('SELECT max(id) AS v FROM jeongu_migrations').get().v + ' ' + db.prepare('SELECT max(migration_id) AS v FROM effect_sql_migrations').get().v + ' ' + db.prepare('PRAGMA integrity_check(1)').get().integrity_check)"
     $start = New-Object System.Diagnostics.ProcessStartInfo $jgExePath, "--no-warnings -e `"$js`" `"$jgHome\userdata\statev2.sqlite`""
     $start.UseShellExecute = $false
     $start.RedirectStandardOutput = $true
@@ -202,13 +211,28 @@ function Assert-JeonGuDatabase([string]$name, [int]$expectedVersion) {
     # Set on this child only: JeonGu itself would start as plain Node if it inherited this.
     $start.EnvironmentVariables["ELECTRON_RUN_AS_NODE"] = "1"
     $node = [System.Diagnostics.Process]::Start($start)
-    $version, $integrity = $node.StandardOutput.ReadToEnd().Trim() -split " ", 2
+    $version, $mainVersion, $integrity = $node.StandardOutput.ReadToEnd().Trim() -split " ", 3
     $nodeError = $node.StandardError.ReadToEnd().Trim() -replace "\s+", " "
     $node.WaitForExit()
     Add-Line "${name}_DATABASE_VERSION" $version
+    Add-Line "${name}_MAIN_DATABASE_VERSION" $mainVersion
     Add-Line "${name}_DATABASE_INTEGRITY" $integrity
     Assert-True "${name}_DATABASE_VERSION_OK" ($version -ceq "$expectedVersion") "expected=$expectedVersion got=$version $nodeError"
+    Assert-True "${name}_MAIN_DATABASE_VERSION_OK" ($mainVersion -ceq "$expectedMainVersion") "expected=$expectedMainVersion got=$mainVersion"
     Assert-True "${name}_DATABASE_INTEGRITY_OK" ($integrity -ceq "ok") "got=$integrity"
+}
+
+# The release script itself, against the guest's own profile, install and folders.
+function Invoke-JeonGuUpdater([string]$name, [string[]]$extra) {
+    $ErrorActionPreference = "Continue"
+    $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\wsb-in\jeongu-update.ps1" `
+        -ProfileDir $jgHome -InstallDir $jgInstallDir -BackupRoot "$guestHome\jeongu-backups" `
+        -ArchiveRoot "$guestHome\jeongu-archive" @extra 2>&1 | Out-String
+    $exit = $LASTEXITCODE
+    foreach ($line in ($output -split "\r?\n")) {
+        if ($line -match "^(WARNING|UPDATE_OK|ROLLBACK_OK|ROLLBACK_APP_VERSION|ROLLBACK_FILES)=") { Add-Line "${name}_SCRIPT" $line }
+    }
+    Assert-True "${name}_SCRIPT_OK" ($exit -eq 0) "exit=$exit $(($output -replace "\s+", " ").Trim())"
 }
 
 Add-Type -TypeDefinition @"
@@ -484,21 +508,42 @@ try {
     Start-Sleep -Seconds 1
     Add-Line "T3_POST_STOP_PROC_COUNT" (Get-ProcsInDir $t3InstallDir).Count
 
-    # 6. Upgrade the previous JeonGu in place. Uninstalling left its data behind, so clear that first.
+    # 6. Update the previous JeonGu in place, then roll back, with the script and installers a release uses.
+    # Uninstalling left its data behind, so clear that first.
     foreach ($dir in $jgHome, $jgAppData) {
         if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
     }
-    Install-AndStartJeonGu "PREVIOUS" (Join-Path "C:\wsb-installers" $cfg.PreviousInstallerFile)
+    $release = "$guestHome\jeongu-release"
+    New-Item -ItemType Directory -Force -Path $release, "$guestHome\jeongu-archive" | Out-Null
+    $newInstaller = Join-Path $release $cfg.JeonGuInstallerFile
+    Copy-Item -LiteralPath $jgInstaller -Destination $newInstaller
+    Copy-Item -LiteralPath (Join-Path "C:\wsb-installers" $cfg.PreviousInstallerFile) -Destination (Join-Path $release $cfg.PreviousInstallerName)
+    # The updater wants a receipt for this file. The one this run produces does not exist yet.
+    $guestReceipt = Join-Path $release "receipt.txt"
+    Set-Content -Path $guestReceipt -Value "JEONGU_INSTALLER_SHA256=$(Get-FileSha256 $newInstaller)`r`nOVERALL_PASS=True`r`nWSB_CLEAN_EXIT=True"
+
+    Install-AndStartJeonGu "PREVIOUS" (Join-Path $release $cfg.PreviousInstallerName)
     $previous = Assert-JeonGuServer "PREVIOUS" $cfg.PreviousVersion
-    Assert-JeonGuDatabase "PREVIOUS" $cfg.ExpectedPreviousDatabaseVersion
+    Assert-JeonGuDatabase "PREVIOUS" $cfg.ExpectedPreviousDatabaseVersion $cfg.ExpectedPreviousMainDatabaseVersion
     $stillRunning = Stop-JeonGu
     Assert-True "PREVIOUS_STOPPED" ($stillRunning -eq 0) "$stillRunning processes left"
     if (Test-Path -LiteralPath $jgRuntimePath) { Remove-Item -LiteralPath $jgRuntimePath -Force }
 
-    Install-AndStartJeonGu "UPGRADED" $jgInstaller
+    $stamp = "20260101T000000Z"
+    Invoke-JeonGuUpdater "UPGRADED" @("-ReleaseDir", $release, "-InstallerPath", $newInstaller, "-ReceiptPath", $guestReceipt, "-RunStamp", $stamp)
+    Start-Process -FilePath $jgExePath
     $upgraded = Assert-JeonGuServer "UPGRADED" $cfg.ExpectedVersion
     Assert-True "UPGRADE_KEEPS_ENVIRONMENT" ($previous.environmentId -and $previous.environmentId -ceq $upgraded.environmentId) "before=$($previous.environmentId) after=$($upgraded.environmentId)"
-    Assert-JeonGuDatabase "UPGRADED" $cfg.ExpectedDatabaseVersion
+    Assert-JeonGuDatabase "UPGRADED" $cfg.ExpectedDatabaseVersion $cfg.ExpectedMainDatabaseVersion
+    $stillRunning = Stop-JeonGu
+    Assert-True "UPGRADED_STOPPED" ($stillRunning -eq 0) "$stillRunning processes left"
+    if (Test-Path -LiteralPath $jgRuntimePath) { Remove-Item -LiteralPath $jgRuntimePath -Force }
+
+    Invoke-JeonGuUpdater "ROLLED_BACK" @("-Rollback", "$guestHome\jeongu-backups\jeongu-backup-$stamp", "-RunStamp", "20260101T010000Z")
+    Start-Process -FilePath $jgExePath
+    $rolledBack = Assert-JeonGuServer "ROLLED_BACK" $cfg.PreviousVersion
+    Assert-True "ROLLBACK_KEEPS_ENVIRONMENT" ($previous.environmentId -and $previous.environmentId -ceq $rolledBack.environmentId) "before=$($previous.environmentId) after=$($rolledBack.environmentId)"
+    Assert-JeonGuDatabase "ROLLED_BACK" $cfg.ExpectedPreviousDatabaseVersion $cfg.ExpectedPreviousMainDatabaseVersion
 } catch {
     $failures.Add("EXCEPTION: $($_.Exception.Message)")
     Add-Line "EXCEPTION" $_.Exception.Message
@@ -520,10 +565,13 @@ try {
         T3InstallerFile = $t3File
         JeonGuInstallerFile = $jeonguFile
         PreviousInstallerFile = $previousFile
+        PreviousInstallerName = Split-Path -Leaf $previousExeResolved
         PreviousVersion = $previousVersion
         ExpectedVersion = $ExpectedVersion
         ExpectedPreviousDatabaseVersion = $ExpectedPreviousDatabaseVersion
         ExpectedDatabaseVersion = $ExpectedDatabaseVersion
+        ExpectedPreviousMainDatabaseVersion = $ExpectedPreviousMainDatabaseVersion
+        ExpectedMainDatabaseVersion = $ExpectedMainDatabaseVersion
     } | ConvertTo-Json
     Set-Content -Path (Join-Path $inDir "config.json") -Value $config -Encoding UTF8
     Set-Content -Path (Join-Path $inDir "run-smoke.ps1") -Value $sandboxScript -Encoding UTF8
